@@ -13,7 +13,9 @@
   #speed { font-size:38px; font-weight:600; letter-spacing:-1px; }
   #speed small { font-size:15px; font-weight:400; margin-left:4px; opacity:.85; }
   #sub { font-size:14px; opacity:.9; }
-  #help { left:0; right:0; bottom:14px; text-align:center; font-size:13px; opacity:.9; transition:opacity 1.2s; padding:0 12px; }
+  #help { left:14px; bottom:14px; text-align:left; font-size:13px; line-height:1.6; opacity:.95; transition:opacity 1.2s;
+    background:rgba(0,0,0,.45); padding:10px 14px; border-radius:10px; max-width:calc(100% - 28px); }
+  #help b { font-weight:600; display:inline-block; min-width:118px; }
   #msg { display:none; position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); color:#fff; background:rgba(0,0,0,.75);
     padding:18px 22px; border-radius:10px; max-width:80%; font-size:15px; line-height:1.5; }
 </style>
@@ -397,7 +399,7 @@ function addTpl(T, tpl, tx, ty, tz, sx, sy, sz, rot, col) {
 }
 
 function addPine(T, x, y, z, rot, v) {
-  var h = 7 + v * 7;
+  var h = 9 + v * 8;
   var tr = Math.max(0.22, h * 0.028);
   addTpl(T, TPL.cyl, x, y, z, tr, h * 0.22, tr, rot, [0.33, 0.23, 0.14]);
   for (var k = 0; k < 3; k++) {
@@ -407,7 +409,7 @@ function addPine(T, x, y, z, rot, v) {
   }
 }
 function addRound(T, x, y, z, rot, v, v2) {
-  var h = 6 + v * 5;
+  var h = 7.5 + v * 6;
   var tr = Math.max(0.2, h * 0.035);
   addTpl(T, TPL.cyl, x, y, z, tr, h * 0.5, tr, rot, [0.36, 0.26, 0.16]);
   var col = v2 < 0.1 ? [0.78, 0.44, 0.14] : [0.20 + 0.10 * v, 0.46 + 0.14 * v, 0.17 + 0.05 * v];
@@ -489,15 +491,16 @@ function buildChunk(c) {
   for (a = 0; a < ROWS; a++) { var b0 = a * 2; ridx.push(b0, b0 + 1, b0 + 2, b0 + 1, b0 + 3, b0 + 2); }
   var road = makeMesh({ pos: rp, nor: rn, col: rc, uv: ru, idx: ridx });
 
-  // bomen, struiken en stenen
+  // bomen, struiken en stenen (+ botsingsvormen voor stammen en rotsen)
   var T = { pos: [], nor: [], col: [], idx: [] };
+  var obs = [];
   for (var ti = i0; ti < i1; ti++) {
     for (var k = 0; k < 8; k++) {
       if (T.pos.length / 3 > 56000) break;
       var r1 = hash3(ti, k, 1), r2 = hash3(ti, k, 2), r3 = hash3(ti, k, 3), r4 = hash3(ti, k, 4);
       var r5 = hash3(ti, k, 5), r6 = hash3(ti, k, 6), r7 = hash3(ti, k, 7);
       var side = r1 < 0.5 ? -1 : 1;
-      var lat = side * (11 + Math.pow(r2, 1.7) * 150);
+      var lat = side * (7 + Math.pow(r2, 1.7) * 150);
       gnd((ti + r3) * DS, lat);
       var dens = fbm(G.x * 0.006 + 31, G.z * 0.006) * 0.5 + 0.5;
       var pr = clamp((dens - 0.40) * 3.2, 0, 1) * 0.9 + 0.04;
@@ -507,10 +510,13 @@ function buildChunk(c) {
       else if (r5 < 0.75) addRound(T, gx, gy, gz, rot, r7, r6);
       else if (r5 < 0.88) addBush(T, gx, gy, gz, rot, r7);
       else addRock(T, gx, gy, gz, rot, r7);
+      if (r5 < 0.75 || r5 >= 0.88) {
+        obs.push({ s: (ti + r3) * DS, d: lat, r: r5 >= 0.88 ? 0.5 + r7 * 0.4 : 0.5 });
+      }
     }
   }
   var trees = T.idx.length ? makeMesh(T) : null;
-  return { terrain: terrain, road: road, trees: trees };
+  return { terrain: terrain, road: road, trees: trees, obs: obs };
 }
 function freeChunk(ch) { deleteMesh(ch.terrain); deleteMesh(ch.road); deleteMesh(ch.trees); }
 function clearChunks() { for (var k in chunks) { freeChunk(chunks[k]); } chunks = {}; }
@@ -717,7 +723,7 @@ function palette(tod) {
    5a. Toestand van de auto (op de weg: s = afstand, d = zijwaarts,
        phi = hoek t.o.v. de weg, v = snelheid in m/s)
    --------------------------------------------------------------- */
-var car = { s: 0, d: 0, phi: 0, v: 0, steer: 0, x: 0, y: 0, z: 0, psi: 0, pitch: 0, roll: 0, wheel: 0 };
+var car = { s: 0, d: 2.1, phi: 0, v: 0, steer: 0, x: 0, y: 0, z: 0, psi: 0, pitch: 0, roll: 0, wheel: 0 };
 var CRUISE_V = 25;
 var tod = 0.2, todAuto = true, cruise = ('ontouchstart' in window), assist = ('ontouchstart' in window), muted = false;
 var camMode = 0, camYaw = 0, t = 0;
@@ -739,9 +745,10 @@ function placeCar() {
   car.y = surfaceY(car.s, car.d);
 }
 function resetWorld() {
+  traffic.length = 0;
   clearChunks();
   newWorldSeed();
-  car.s = 0; car.d = 0; car.phi = 0;
+  car.s = 0; car.d = 2.1; car.phi = 0;
   placeCar();
   camYaw = car.psi;
 }
@@ -773,7 +780,7 @@ function initAudio() {
 function updateAudio() {
   if (!audio) return;
   try {
-    var now = audio.ac.currentTime, sp = clamp(car.v / 45, 0, 1);
+    var now = audio.ac.currentTime, sp = clamp(Math.abs(car.v) / 45, 0, 1);
     audio.osc.frequency.setTargetAtTime(42 + sp * 110, now, 0.1);
     audio.filt.frequency.setTargetAtTime(280 + sp * 520, now, 0.1);
     audio.gain.gain.setTargetAtTime(muted ? 0 : 0.016 + 0.035 * sp, now, 0.1);
@@ -798,7 +805,7 @@ window.addEventListener('keydown', function (e) {
     case 'KeyN': resetWorld(); break;
     case 'KeyM': muted = !muted; break;
     case 'KeyV': camMode = (camMode + 1) % 2; break;
-    case 'KeyR': car.d = 0; car.phi = 0; break;
+    case 'KeyR': car.d = 2.1; car.phi = 0; car.v = Math.max(car.v, 0); break;
     case 'KeyH': helpVisible = !helpVisible; helpTimer = 0; break;
   }
 });
@@ -829,30 +836,35 @@ function update(dt) {
   var hb = keys.Space;
   isBraking = !!(brk || hb);
 
-  // snelheid
+  // snelheid (car.v is negatief als je achteruit rijdt)
   offRoad = Math.abs(car.d) > ROAD_HW + 0.3;
-  var acc = 0;
-  if (thr) acc += 7.5 * (1 - car.v / 50);
+  var acc = 0, av = Math.abs(car.v);
+  if (thr) acc += 7.5 * (1 - Math.max(car.v, 0) / 50);
   else if (cruise && !isBraking) acc += clamp((CRUISE_V - car.v) * 1.1, -3.5, 4.5);
-  if (brk) acc -= 13;
-  if (hb) acc -= 20;
-  acc -= 0.0007 * car.v * car.v + 0.2;
-  if (offRoad) acc -= 3 + (car.v > 12 ? (car.v - 12) * 0.9 : 0);
-  car.v = Math.max(0, car.v + acc * dt);
+  if (brk) {
+    if (car.v > 0.5) acc -= 13;                       // remmen
+    else acc -= 3.5 * (1 + car.v / 8);                // achteruit rijden
+  }
+  if (hb) acc -= 20 * clamp(car.v / 0.5, -1, 1);    // handrem
+  acc -= 0.0007 * car.v * av + 0.2 * clamp(car.v / 0.3, -1, 1);
+  if (offRoad) acc -= (3 + (av > 12 ? (av - 12) * 0.9 : 0)) * clamp(car.v / 0.5, -1, 1);
+  car.v = clamp(car.v + acc * dt, -8, 50);
 
-  // sturen
-  var sp = car.v;
+  // sturen (bij achteruit draait het stuur de andere kant op)
+  var dir = car.v < 0 ? -1 : 1;
+  var sp = Math.abs(car.v);
   var wmax = Math.min(1.15, 8 / Math.max(sp, 1)) * Math.min(1, sp / 3.5);
   var tgt = (right ? 1 : 0) - (left ? 1 : 0);
   var kap = kappa(car.s);
   if (tgt === 0 && assist) {
     var wdes = kap * sp - 1.8 * car.phi - 0.05 * car.d;
-    tgt = wmax > 0.01 ? clamp(wdes / wmax, -1, 1) : 0;
+    tgt = wmax > 0.01 ? clamp(wdes * dir / wmax, -1, 1) : 0;
   }
   car.steer += (tgt - car.steer) * Math.min(1, dt * (tgt === 0 ? 9 : 6));
-  var omega = car.steer * wmax;
+  var omega = car.steer * wmax * dir;
 
   // beweging langs de weg
+  var prevS = car.s, prevD = car.d;
   var sd = car.v * Math.cos(car.phi) / Math.max(0.3, 1 - kap * car.d);
   car.s += sd * dt;
   car.d += car.v * Math.sin(car.phi) * dt;
@@ -867,6 +879,13 @@ function update(dt) {
     if (car.phi * sg > 0) car.phi *= 0.7;
     car.v *= Math.max(0, 1 - 1.5 * dt);
   }
+
+  // botsing: als je nieuw tegen iets aan rijdt, blijf je staan
+  if (!crashedAt(prevS, prevD) && crashedAt(car.s, car.d)) {
+    car.s = prevS; car.d = prevD;
+    car.v *= 0.25;
+    car.phi *= 0.3;
+  }
   car.wheel += car.v * dt / 0.34;
 
   placeCar();
@@ -877,10 +896,10 @@ function update(dt) {
   car.roll += (rt - car.roll) * Math.min(1, dt * 6);
 
   if (todAuto) tod = (tod + dt / 260) % 1;
+  updateTraffic(dt);
   updateAudio();
 
-  if (helpVisible) { helpTimer += dt; helpEl.style.opacity = helpTimer > 14 ? '0' : '0.9'; }
-  else helpEl.style.opacity = '0';
+  helpEl.style.opacity = helpVisible ? '0.95' : '0';
 
   // landschap bijhouden
   var cMin = Math.max(0, Math.floor((car.s - BEHIND) / CH)), cMax = Math.floor((car.s + AHEAD) / CH);
@@ -897,6 +916,116 @@ function update(dt) {
 /* ---------------------------------------------------------------
    Tekenen
    --------------------------------------------------------------- */
+/* ---------------------------------------------------------------
+   5e. Verkeer: auto's, motoren en vrachtwagens in beide richtingen.
+       Rechts (+) rijden de voertuigen met je mee, links (-) komen ze tegemoet.
+   --------------------------------------------------------------- */
+var VT = [
+  { len: 4.2, w: 1.8, vmin: 11, vmax: 21, acc: 2.5, dec: 5.0, p: 0.60 },   // auto
+  { len: 2.1, w: 0.8, vmin: 16, vmax: 29, acc: 4.0, dec: 6.0, p: 0.25 },   // motor
+  { len: 8.4, w: 2.5, vmin: 8,  vmax: 13, acc: 1.0, dec: 3.0, p: 0.15 }    // vrachtwagen
+];
+var CAR_COLS = [[0.20, 0.38, 0.85], [0.92, 0.92, 0.90], [0.95, 0.78, 0.15], [0.25, 0.60, 0.30], [0.55, 0.55, 0.60]];
+var RED_LIGHT = [1.0, 0.10, 0.08], WHITE_LIGHT = [1.0, 0.95, 0.80];
+function vehMesh(kind, col) {
+  var M = newM(), L, i;
+  if (kind === 0) {                                                 // auto
+    addFrustum(M, 0, 0.30, 0, 0.82, 2.05, 0.92, 2.15, 0.22, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+    addFrustum(M, 0, 0.50, 0, 0.92, 2.12, 0.90, 2.10, 0.42, 0, { front: col, back: col, side: col, top: col });
+    addFrustum(M, 0, 0.92, 0.35, 0.80, 1.15, 0.64, 0.70, 0.52, 0.25, { front: GLASS, back: GLASS, side: GLASS, top: col });
+    for (i = -1; i <= 1; i += 2) {
+      L = RED_LIGHT;  addFrustum(M, i * 0.62, 0.66, 2.12, 0.26, 0.04, 0.26, 0.04, 0.14, 0, { front: L, back: L, side: L, top: L });
+      L = WHITE_LIGHT; addFrustum(M, i * 0.62, 0.66, -2.12, 0.26, 0.04, 0.26, 0.04, 0.14, 0, { front: L, back: L, side: L, top: L });
+    }
+  } else if (kind === 1) {                                          // motor
+    addFrustum(M, 0, 0.00, -0.85, 0.08, 0.30, 0.08, 0.30, 0.62, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+    addFrustum(M, 0, 0.00, 0.85, 0.08, 0.30, 0.08, 0.30, 0.62, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+    addFrustum(M, 0, 0.40, 0.00, 0.16, 0.85, 0.16, 0.85, 0.25, 0, { front: col, back: col, side: col, top: col });
+    addFrustum(M, 0, 0.70, 0.20, 0.18, 0.28, 0.18, 0.28, 0.42, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+  } else {                                                          // vrachtwagen
+    addFrustum(M, 0, 0.55, 1.40, 1.15, 2.90, 1.15, 2.90, 2.20, 0, { front: col, back: col, side: col, top: col });
+    addFrustum(M, 0, 0.55, -2.80, 1.10, 1.30, 1.10, 1.30, 1.60, 0, { front: col, back: col, side: col, top: col });
+    addFrustum(M, 0, 1.00, -2.92, 0.95, 0.20, 0.95, 0.20, 0.60, 0, { front: GLASS, back: GLASS, side: GLASS, top: GLASS });
+    for (i = -1; i <= 1; i += 2) {
+      addFrustum(M, i * 0.98, 0.00, -2.6, 0.18, 0.45, 0.18, 0.45, 0.55, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+      addFrustum(M, i * 0.98, 0.00, 2.6, 0.18, 0.45, 0.18, 0.45, 0.55, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+    }
+  }
+  return makeMesh(M);
+}
+var TMESH = [];
+for (var tq = 0; tq < CAR_COLS.length; tq++) TMESH.push(vehMesh(0, CAR_COLS[tq]));
+var MOTO_MESH = vehMesh(1, [0.80, 0.20, 0.10]);
+var TRUCK_MESH = vehMesh(2, [0.90, 0.90, 0.92]);
+
+var traffic = [];
+function spawnVeh() {
+  var r = Math.random(), k = r < VT[0].p ? 0 : (r < VT[0].p + VT[1].p ? 1 : 2);
+  var t = VT[k], dir = Math.random() < 0.5 ? 1 : -1;
+  var s = car.s + 140 + Math.random() * 260, d = dir > 0 ? 2.1 : -2.1;
+  for (var i = 0; i < traffic.length; i++) {
+    if (traffic[i].dir === dir && traffic[i].d === d && Math.abs(traffic[i].s - s) < 30) return;
+  }
+  var mesh = k === 0 ? TMESH[Math.floor(Math.random() * TMESH.length)] : (k === 1 ? MOTO_MESH : TRUCK_MESH);
+  var v0 = t.vmin + Math.random() * (t.vmax - t.vmin);
+  traffic.push({ t: t, mesh: mesh, s: s, d: d, dir: dir, v: v0, vt: v0 });
+}
+function updateTraffic(dt) {
+  var i, j, v, o, want, gap, bestGap, leadV, a;
+  for (i = traffic.length - 1; i >= 0; i--) {
+    if (Math.abs(traffic[i].s - car.s) > 420) traffic.splice(i, 1);
+  }
+  if (traffic.length < 14 && Math.random() < dt * 0.8) spawnVeh();
+  for (i = 0; i < traffic.length; i++) {
+    v = traffic[i];
+    want = v.vt; bestGap = 1e9; leadV = 0;
+    // voorligger in dezelfde richting en rijstrook (ook jouw auto telt mee)
+    for (j = 0; j < traffic.length; j++) {
+      o = traffic[j];
+      if (j === i || o.dir !== v.dir || Math.abs(o.d - v.d) > 1.6) continue;
+      gap = (o.s - v.s) * v.dir - (o.t.len + v.t.len) / 2;
+      if (gap > 0 && gap < bestGap) { bestGap = gap; leadV = o.v; }
+    }
+    gap = (car.s - v.s) * v.dir - (v.t.len + 4.2) / 2;
+    if (Math.abs(car.d - v.d) < 1.6 && gap > 0 && gap < bestGap) { bestGap = gap; leadV = car.v * v.dir; }
+    if (bestGap < 30) want = Math.min(want, Math.max(0, leadV) + (bestGap - 8) * 0.5);
+    if (bestGap < 3) want = 0;
+    a = clamp((want - v.v) * 0.8, -v.t.dec, v.t.acc);
+    v.v = Math.max(0, v.v + a * dt);
+    v.s += v.dir * v.v * dt;
+  }
+}
+// botsing met bomen, rotsen en verkeer op positie (s, d)
+function crashedAt(s, d) {
+  var k, i, o, ds, dd, ob;
+  for (k in chunks) {
+    ob = chunks[k].obs;
+    for (i = 0; i < ob.length; i++) {
+      o = ob[i]; ds = Math.abs(s - o.s); dd = Math.abs(d - o.d);
+      if (ds < o.r + 2.1 && dd < o.r + 0.9) return true;
+    }
+  }
+  for (i = 0; i < traffic.length; i++) {
+    o = traffic[i]; ds = Math.abs(s - o.s); dd = Math.abs(d - o.d);
+    if (ds < o.t.len / 2 + 2.1 && dd < o.t.w / 2 + 0.9) return true;
+  }
+  return false;
+}
+function drawTraffic(u) {
+  var i, v, c, sn, x, y, z, psi;
+  for (i = 0; i < traffic.length; i++) {
+    v = traffic[i];
+    if (Math.abs(v.s - car.s) > 380) continue;
+    pathAt(v.s);
+    c = Math.cos(PA.th); sn = Math.sin(PA.th);
+    x = PA.x + c * v.d; z = PA.z + sn * v.d;
+    y = surfaceY(v.s, v.d);
+    psi = PA.th + (v.dir < 0 ? Math.PI : 0);
+    gl.uniformMatrix4fv(u.uModel, false, m4mul(m4T(x, y + 0.02, z), m4RY(-psi)));
+    drawMesh(v.mesh);
+  }
+}
+
 var IDENT = m4id();
 function render() {
   var pal = palette(tod);
@@ -1021,6 +1150,8 @@ function render() {
   gl.bindTexture(gl.TEXTURE_2D, whiteTex);
   gl.uniform1f(u.uUseTex, 0);
 
+  drawTraffic(u);
+
   // auto
   if (camMode === 0) {
     var bob = Math.sin(t * 17) * 0.012 * clamp(car.v / 30, 0, 1) + (offRoad ? (Math.random() - 0.5) * 0.04 * clamp(car.v / 20, 0, 1) : 0);
@@ -1028,7 +1159,7 @@ function render() {
     var carM = m4mul(carBase, m4mul(m4RX(car.pitch), m4RZ(car.roll)));
     gl.uniformMatrix4fv(u.uModel, false, carM);
     drawMesh(carBody);
-    gl.uniform1f(u.uEmis, isBraking ? 1.6 : 0.55);
+    gl.uniform1f(u.uEmis, (isBraking || car.v < -0.3) ? 1.6 : 0.55);
     drawMesh(carTail);
     gl.uniform1f(u.uEmis, 0.4 + 1.0 * headOn);
     drawMesh(carHead);
@@ -1071,13 +1202,25 @@ function updateHud(dt) {
   hudT += dt;
   if (hudT < 0.1) return;
   hudT = 0;
-  speedEl.innerHTML = Math.round(car.v * 3.6) + '<small>km/h</small>';
+  speedEl.innerHTML = Math.round(Math.abs(car.v) * 3.6) + '<small>km/h' + (car.v < -0.3 ? ' R' : '') + '</small>';
   subEl.textContent = (car.s / 1000).toFixed(1) + ' km  ·  ' + PHASES[Math.round(tod * 4) % 4] +
     '  ·  cruise ' + (cruise ? 'aan' : 'uit') + '  ·  stuurhulp ' + (assist ? 'aan' : 'uit');
 }
 helpEl.innerHTML = ('ontouchstart' in window)
-  ? 'Houd je vinger links of rechts op het scherm om te sturen'
-  : '↑ / W gas &nbsp;·&nbsp; ↓ / S remmen &nbsp;·&nbsp; spatie handrem &nbsp;·&nbsp; ← → / A D sturen &nbsp;·&nbsp; C cruise &nbsp;·&nbsp; E stuurhulp &nbsp;·&nbsp; V camera &nbsp;·&nbsp; T tijdstip &nbsp;·&nbsp; L tijd vast &nbsp;·&nbsp; N nieuwe weg &nbsp;·&nbsp; R terug op de weg &nbsp;·&nbsp; M geluid &nbsp;·&nbsp; H hulp';
+  ? '<b>Links / rechts</b> vinger op die helft: sturen'
+  : '<b>↑ / W</b> gas<br>' +
+    '<b>↓ / S</b> remmen, en achteruit als je stilstaat<br>' +
+    '<b>← → / A D</b> sturen<br>' +
+    '<b>Spatie</b> handrem<br>' +
+    '<b>C</b> cruise control<br>' +
+    '<b>E</b> stuurhulp aan/uit<br>' +
+    '<b>V</b> camera wisselen<br>' +
+    '<b>R</b> terug naar de rechterrijstrook<br>' +
+    '<b>T</b> tijdstip wisselen<br>' +
+    '<b>L</b> tijd vastzetten of laten lopen<br>' +
+    '<b>N</b> nieuwe weg<br>' +
+    '<b>M</b> geluid aan/uit<br>' +
+    '<b>H</b> legenda verbergen';
 
 resize();
 placeCar();
@@ -1086,6 +1229,8 @@ camYaw = car.psi;
   var cMax = Math.floor((car.s + AHEAD) / CH);
   for (var c = 0; c <= cMax; c++) chunks[c] = buildChunk(c);
 })();
+
+for (var pq = 0; pq < 8; pq++) spawnVeh();
 
 var last = performance.now();
 function frame(now) {
