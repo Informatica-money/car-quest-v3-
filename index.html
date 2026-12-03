@@ -1,0 +1,1106 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Rustige Weg 3D</title>
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#000;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; touch-action:none; }
+  canvas { position:fixed; left:0; top:0; width:100%; height:100%; display:block; }
+  .hud { position:fixed; color:#fff; text-shadow:0 1px 4px rgba(0,0,0,.6); pointer-events:none; user-select:none; }
+  #stats { left:18px; top:14px; line-height:1.35; }
+  #speed { font-size:38px; font-weight:600; letter-spacing:-1px; }
+  #speed small { font-size:15px; font-weight:400; margin-left:4px; opacity:.85; }
+  #sub { font-size:14px; opacity:.9; }
+  #help { left:0; right:0; bottom:14px; text-align:center; font-size:13px; opacity:.9; transition:opacity 1.2s; padding:0 12px; }
+  #msg { display:none; position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); color:#fff; background:rgba(0,0,0,.75);
+    padding:18px 22px; border-radius:10px; max-width:80%; font-size:15px; line-height:1.5; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="stats" class="hud"><div id="speed">0<small>km/h</small></div><div id="sub"></div></div>
+<div id="help" class="hud"></div>
+<div id="msg"></div>
+
+<script>
+(function () {
+'use strict';
+
+/* ==================================================================
+   Rustige Weg 3D - een eindeloos, rustig rij-spel in echte 3D.
+   Alles zit in dit ene bestand en gebruikt alleen WebGL (geen
+   bibliotheken, geen internet nodig).
+   Overzicht van de code:
+     1. Hulpfuncties (wiskunde, ruis)
+     2. Wegverloop en terrein (oneindig, uit formules)
+     3. Shaders en tekenen
+     4. Auto (model + natuurkunde)
+     5. Besturing, geluid, hoofdlus
+   ================================================================== */
+
+var canvas = document.getElementById('c');
+var speedEl = document.getElementById('speed');
+var subEl = document.getElementById('sub');
+var helpEl = document.getElementById('help');
+var msgEl = document.getElementById('msg');
+
+function showMsg(t) { msgEl.style.display = 'block'; msgEl.textContent = t; }
+
+try { start(); } catch (e) { showMsg('Er ging iets mis: ' + (e && e.message ? e.message : e)); if (window.console) console.error(e); }
+
+function start() {
+
+var gl = null;
+try {
+  gl = canvas.getContext('webgl', { antialias: true, alpha: false, powerPreference: 'high-performance' }) ||
+       canvas.getContext('experimental-webgl');
+} catch (e) { gl = null; }
+if (!gl) { showMsg('WebGL wordt niet ondersteund door deze browser.'); return; }
+var idx32 = gl.getExtension('OES_element_index_uint');
+var anisoExt = gl.getExtension('EXT_texture_filter_anisotropic') || gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
+
+/* ---------------------------------------------------------------
+   1. Hulpfuncties
+   --------------------------------------------------------------- */
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function smooth(v) { v = clamp(v, 0, 1); return v * v * (3 - 2 * v); }
+function mix3(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
+
+/* 4x4 matrices (kolom-na-kolom, zoals WebGL wil) */
+function m4id() { return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]); }
+function m4mul(a, b) {
+  var o = new Float32Array(16);
+  for (var c = 0; c < 4; c++) for (var r = 0; r < 4; r++) {
+    var s = 0;
+    for (var k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+    o[c * 4 + r] = s;
+  }
+  return o;
+}
+function m4persp(fovy, asp, n, f) {
+  var t = 1 / Math.tan(fovy / 2), nf = 1 / (n - f);
+  return new Float32Array([t / asp,0,0,0, 0,t,0,0, 0,0,(f + n) * nf,-1, 0,0,2 * f * n * nf,0]);
+}
+function m4look(ex, ey, ez, tx, ty, tz) {
+  var zx = ex - tx, zy = ey - ty, zz = ez - tz;
+  var l = Math.sqrt(zx * zx + zy * zy + zz * zz) || 1;
+  zx /= l; zy /= l; zz /= l;
+  var xx = zz, xy = 0, xz = -zx;
+  l = Math.sqrt(xx * xx + xz * xz) || 1;
+  xx /= l; xz /= l;
+  var yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+  return new Float32Array([
+    xx, yx, zx, 0,
+    xy, yy, zy, 0,
+    xz, yz, zz, 0,
+    -(xx * ex + xy * ey + xz * ez), -(yx * ex + yy * ey + yz * ez), -(zx * ex + zy * ey + zz * ez), 1]);
+}
+function m4T(x, y, z) { var m = m4id(); m[12] = x; m[13] = y; m[14] = z; return m; }
+function m4RX(a) { var c = Math.cos(a), s = Math.sin(a); return new Float32Array([1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1]); }
+function m4RY(a) { var c = Math.cos(a), s = Math.sin(a); return new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]); }
+function m4RZ(a) { var c = Math.cos(a), s = Math.sin(a); return new Float32Array([c,s,0,0, -s,c,0,0, 0,0,1,0, 0,0,0,1]); }
+
+/* Ruis (waardenruis) voor heuvels en kleuren */
+var seedN = Math.random() * 100;
+function h2(ix, iy) { var s = Math.sin(ix * 127.1 + iy * 311.7 + seedN * 74.7) * 43758.5453; return s - Math.floor(s); }
+function vnoise(x, y) {
+  var ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+  var u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+  var a = h2(ix, iy), b = h2(ix + 1, iy), c = h2(ix, iy + 1), d = h2(ix + 1, iy + 1);
+  var top = a + (b - a) * u, bot = c + (d - c) * u;
+  return top + (bot - top) * v;
+}
+function fbm(x, y) { // ongeveer -1 .. 1
+  return (vnoise(x, y) * 0.6 + vnoise(x * 2.1 + 5.2, y * 2.1 + 1.3) * 0.3 + vnoise(x * 4.3 + 9.1, y * 4.3 + 3.7) * 0.1) * 2 - 1;
+}
+function hash3(i, k, t) { var s = Math.sin(i * 12.9898 + k * 78.233 + t * 37.719 + seedN) * 43758.5453; return s - Math.floor(s); }
+
+/* ---------------------------------------------------------------
+   2. Wegverloop en terrein
+   --------------------------------------------------------------- */
+var DS = 5;                 // meter tussen twee punten van de weg
+var ROWS = 12;              // rijen per stuk (chunk)
+var CH = DS * ROWS;         // lengte van een stuk: 60 m
+var ROAD_HW = 4.2;          // halve wegbreedte
+var LAT = [-440,-300,-200,-130,-85,-55,-35,-22,-14,-9,-5.5,-4, 0, 4,5.5,9,14,22,35,55,85,130,200,300,440];
+var NC = LAT.length;
+var FOG_NEAR = 30, FOG_FAR = 430;
+var AHEAD = 470, BEHIND = 120;
+
+var ph = [0,0,0,0,0,0,0,0];
+var PX = [0], PZ = [0], PT = [0];   // punten van de weg: x, z, richting
+
+function newWorldSeed() {
+  seedN = Math.random() * 100;
+  for (var i = 0; i < ph.length; i++) ph[i] = Math.random() * Math.PI * 2;
+  PX.length = 0; PZ.length = 0; PT.length = 0;
+  PX.push(0); PZ.push(0); PT.push(0);
+}
+newWorldSeed();
+
+// bochtkromming op afstand s (positief = naar rechts)
+function kappa(s) {
+  var ramp = smooth(s / 200);
+  var a = Math.sin(s * 0.0031 + ph[0]) + 0.8 * Math.sin(s * 0.0074 + ph[1]) + 0.35 * Math.sin(s * 0.017 + ph[2]);
+  var gate = smooth(0.55 + 0.9 * Math.sin(s * 0.0019 + ph[3]));
+  return 0.0015 * a * gate * ramp;
+}
+// hoogte van de weg op afstand s
+function yRoad(s) {
+  var ramp = smooth(s / 300);
+  return ramp * (9 * Math.sin(s * 0.0069 + ph[4]) + 3.5 * Math.sin(s * 0.0157 + ph[5]) + 1.0 * Math.sin(s * 0.0523 + ph[6]));
+}
+function ensurePath(n) {
+  while (PX.length <= n) {
+    var i = PX.length - 1;
+    var k = kappa(i * DS + DS * 0.5);
+    var th = PT[i], mid = th + k * DS * 0.5;
+    PX.push(PX[i] + Math.sin(mid) * DS);
+    PZ.push(PZ[i] - Math.cos(mid) * DS);
+    PT.push(th + k * DS);
+  }
+}
+var PA = { x: 0, z: 0, th: 0 };
+function pathAt(s) {
+  if (s < 0) s = 0;
+  var f = s / DS, i = Math.floor(f);
+  ensurePath(i + 2);
+  var t = f - i;
+  PA.x = PX[i] + (PX[i + 1] - PX[i]) * t;
+  PA.z = PZ[i] + (PZ[i + 1] - PZ[i]) * t;
+  PA.th = PT[i] + (PT[i + 1] - PT[i]) * t;
+}
+// terreinpunt op afstand s en zijwaartse afstand lat (positief = rechts)
+var G = { x: 0, y: 0, z: 0 };
+function gnd(s, lat) {
+  pathAt(s);
+  var c = Math.cos(PA.th), sn = Math.sin(PA.th);
+  var x = PA.x + c * lat, z = PA.z + sn * lat;
+  var al = Math.abs(lat);
+  var y = yRoad(s) - 0.06 * (1 - smooth((al - 5.5) / 8));
+  var bl = smooth((al - 7) / 90);
+  if (bl > 0) y += bl * (45 * fbm(x * 0.003, z * 0.003) + 9 * fbm(x * 0.011 + 100, z * 0.011 + 50));
+  G.x = x; G.y = y; G.z = z;
+}
+// hoogte van het oppervlak waar de auto op rijdt
+function surfaceY(s, d) {
+  var al = Math.abs(d), yr = yRoad(s) + 0.02;
+  if (al <= ROAD_HW) return yr;
+  gnd(s, d);
+  if (al < ROAD_HW + 0.6) { var t = (al - ROAD_HW) / 0.6; return yr + (G.y - yr) * t; }
+  return G.y;
+}
+
+function terrainColor(x, z, y, yr, ny, al, out) {
+  var g = fbm(x * 0.03, z * 0.03) * 0.5 + 0.5;
+  var r = 0.29 + 0.12 * g, gg = 0.50 + 0.10 * g, b = 0.23 + 0.04 * g;
+  var m = smooth((fbm(x * 0.007 + 40, z * 0.007) * 0.5 + 0.5 - 0.52) * 5);   // droge plekken
+  r += (0.55 - r) * m * 0.55; gg += (0.59 - gg) * m * 0.55; b += (0.33 - b) * m * 0.55;
+  var sl = smooth((1 - ny - 0.12) / 0.3);                                      // rots op steile hellingen
+  r += (0.45 - r) * sl; gg += (0.42 - gg) * sl; b += (0.39 - b) * sl;
+  var e = 1 - smooth((al - 5) / 9);                                            // zandstrook langs de weg
+  r += (0.46 - r) * e * 0.8; gg += (0.43 - gg) * e * 0.8; b += (0.30 - b) * e * 0.8;
+  var hh = 1 + clamp((y - yr) / 90, -0.2, 0.35) * 0.25;
+  out[0] = r * hh; out[1] = gg * hh; out[2] = b * hh;
+}
+
+/* ---------------------------------------------------------------
+   3a. WebGL-basis: shaders
+   --------------------------------------------------------------- */
+function compile(type, src) {
+  var s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('Shader: ' + gl.getShaderInfoLog(s));
+  return s;
+}
+function makeProg(vs, fs, attribs) {
+  var p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+  for (var i = 0; i < attribs.length; i++) gl.bindAttribLocation(p, i, attribs[i]);
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('Link: ' + gl.getProgramInfoLog(p));
+  var u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (var j = 0; j < n; j++) { var info = gl.getActiveUniform(p, j); u[info.name] = gl.getUniformLocation(p, info.name); }
+  return { p: p, u: u };
+}
+
+var worldProg = makeProg(
+  'attribute vec3 aPos; attribute vec3 aNor; attribute vec3 aCol; attribute vec2 aUv;\n' +
+  'uniform mat4 uVP; uniform mat4 uModel; uniform vec3 uCam; uniform vec3 uHeadPos;\n' +
+  'varying vec3 vNor; varying vec3 vCol; varying float vDist; varying vec3 vRel; varying vec2 vUv;\n' +
+  'void main(){\n' +
+  '  vec4 wp = uModel * vec4(aPos, 1.0);\n' +
+  '  vNor = mat3(uModel) * aNor; vCol = aCol; vUv = aUv;\n' +
+  '  vDist = length(wp.xyz - uCam); vRel = wp.xyz - uHeadPos;\n' +
+  '  gl_Position = uVP * wp;\n' +
+  '}',
+  'precision mediump float;\n' +
+  'varying vec3 vNor; varying vec3 vCol; varying float vDist; varying vec3 vRel; varying vec2 vUv;\n' +
+  'uniform sampler2D uTex; uniform float uUseTex;\n' +
+  'uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uMoonDir; uniform vec3 uMoonCol;\n' +
+  'uniform vec3 uHemiSky; uniform vec3 uHemiGnd; uniform vec3 uFogCol;\n' +
+  'uniform float uFogNear; uniform float uFogFar; uniform float uEmis; uniform float uHead; uniform vec3 uHeadDir;\n' +
+  'void main(){\n' +
+  '  vec3 n = normalize(vNor);\n' +
+  '  vec3 amb = mix(uHemiGnd, uHemiSky, n.y * 0.5 + 0.5);\n' +
+  '  vec3 lit = amb + uSunCol * max(dot(n, uSunDir), 0.0) + uMoonCol * max(dot(n, uMoonDir), 0.0);\n' +
+  '  if (uHead > 0.0) {\n' +
+  '    float dist = length(vRel); vec3 dir = vRel / max(dist, 0.001);\n' +
+  '    float cone = smoothstep(0.80, 0.96, dot(dir, uHeadDir));\n' +
+  '    float att = clamp(1.0 - dist / 85.0, 0.0, 1.0); att *= att;\n' +
+  '    float facing = max(dot(n, -dir), 0.0) * 0.8 + 0.2;\n' +
+  '    lit += vec3(1.0, 0.93, 0.78) * uHead * cone * att * facing * 1.6;\n' +
+  '  }\n' +
+  '  vec3 base = vCol;\n' +
+  '  if (uUseTex > 0.5) base *= texture2D(uTex, vUv).rgb;\n' +
+  '  vec3 col = base * lit + base * uEmis;\n' +
+  '  float f = clamp((vDist - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);\n' +
+  '  gl_FragColor = vec4(mix(col, uFogCol, f), 1.0);\n' +
+  '}',
+  ['aPos', 'aNor', 'aCol', 'aUv']);
+
+var skyProg = makeProg(
+  'attribute vec3 aPos; uniform mat4 uSkyVP; varying vec3 vDir;\n' +
+  'void main(){ vDir = aPos; gl_Position = uSkyVP * vec4(aPos, 1.0); }',
+  'precision mediump float; varying vec3 vDir; uniform vec3 uTop; uniform vec3 uBottom;\n' +
+  'void main(){\n' +
+  '  float h = clamp(normalize(vDir).y, 0.0, 1.0);\n' +
+  '  vec3 c = mix(uBottom, uTop, pow(h, 0.55));\n' +
+  '  gl_FragColor = vec4(c, 1.0);\n' +
+  '}',
+  ['aPos']);
+
+var starProg = makeProg(
+  'attribute vec3 aPos; uniform mat4 uSkyVP; uniform float uSize;\n' +
+  'void main(){ gl_Position = uSkyVP * vec4(aPos, 1.0); gl_PointSize = uSize; }',
+  'precision mediump float; uniform float uAlpha;\n' +
+  'void main(){ gl_FragColor = vec4(1.0, 1.0, 1.0, uAlpha); }',
+  ['aPos']);
+
+var domeProg = makeProg(
+  'attribute vec3 aPos; attribute vec2 aUv; uniform mat4 uSkyVP; uniform float uSpin; varying vec2 vUv;\n' +
+  'void main(){\n' +
+  '  float c = cos(uSpin), s = sin(uSpin);\n' +
+  '  vec3 p = vec3(c * aPos.x + s * aPos.z, aPos.y, -s * aPos.x + c * aPos.z);\n' +
+  '  vUv = aUv; gl_Position = uSkyVP * vec4(p, 1.0);\n' +
+  '}',
+  'precision mediump float; varying vec2 vUv; uniform vec3 uColor; uniform float uAlpha; uniform float uMode;\n' +
+  'void main(){\n' +
+  '  float r = length(vUv); float a;\n' +
+  '  if (uMode < 0.5) { a = clamp(1.0 - r, 0.0, 1.0); a = a * a * (3.0 - 2.0 * a); }\n' +
+  '  else if (uMode < 1.5) { float core = 1.0 - smoothstep(0.16, 0.21, r); float glow = pow(clamp(1.0 - r, 0.0, 1.0), 2.2) * 0.7; a = max(core, glow); }\n' +
+  '  else { float core = 1.0 - smoothstep(0.30, 0.34, r); float glow = pow(clamp(1.0 - r, 0.0, 1.0), 3.0) * 0.25; a = max(core, glow); }\n' +
+  '  gl_FragColor = vec4(uColor, a * uAlpha);\n' +
+  '}',
+  ['aPos', 'aUv']);
+
+var flatProg = makeProg(
+  'attribute vec3 aPos; attribute vec3 aCol; uniform mat4 uVP; uniform mat4 uModel; varying float vA;\n' +
+  'void main(){ vA = aCol.r; gl_Position = uVP * (uModel * vec4(aPos, 1.0)); }',
+  'precision mediump float; varying float vA; uniform vec4 uColor;\n' +
+  'void main(){ gl_FragColor = vec4(uColor.rgb, uColor.a * vA); }',
+  ['aPos', 'aCol']);
+
+function enableAttribs(n) {
+  for (var i = 0; i < 4; i++) { if (i < n) gl.enableVertexAttribArray(i); else gl.disableVertexAttribArray(i); }
+}
+
+/* ---------------------------------------------------------------
+   3b. Meshes
+   --------------------------------------------------------------- */
+function makeBuffer(target, data) {
+  var b = gl.createBuffer();
+  gl.bindBuffer(target, b);
+  gl.bufferData(target, data, gl.STATIC_DRAW);
+  return b;
+}
+// d: { pos, nor, col, uv (optioneel), idx } als gewone arrays of Float32Arrays
+function makeMesh(d) {
+  var nv = d.pos.length / 3;
+  var useU32 = nv > 65535 && idx32;
+  var ia = useU32 ? new Uint32Array(d.idx) : new Uint16Array(d.idx);
+  var m = {
+    bPos: makeBuffer(gl.ARRAY_BUFFER, new Float32Array(d.pos)),
+    bNor: makeBuffer(gl.ARRAY_BUFFER, new Float32Array(d.nor)),
+    bCol: makeBuffer(gl.ARRAY_BUFFER, new Float32Array(d.col)),
+    bUv: d.uv ? makeBuffer(gl.ARRAY_BUFFER, new Float32Array(d.uv)) : null,
+    bIdx: makeBuffer(gl.ELEMENT_ARRAY_BUFFER, ia),
+    count: d.idx.length,
+    itype: useU32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT
+  };
+  return m;
+}
+function deleteMesh(m) {
+  if (!m) return;
+  gl.deleteBuffer(m.bPos); gl.deleteBuffer(m.bNor); gl.deleteBuffer(m.bCol);
+  if (m.bUv) gl.deleteBuffer(m.bUv);
+  gl.deleteBuffer(m.bIdx);
+}
+function drawMesh(m) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, m.bPos); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, m.bNor); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, m.bCol); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 0, 0);
+  if (m.bUv) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.bUv); gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 0, 0);
+  } else {
+    gl.disableVertexAttribArray(3); gl.vertexAttrib2f(3, 0, 0);
+  }
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.bIdx);
+  gl.drawElements(gl.TRIANGLES, m.count, m.itype, 0);
+}
+
+/* Draaivlakken (bomen, wielen) door een profiel rond de y-as te draaien */
+function lathe(profile, sides) {
+  var pos = [], nor = [], idx = [];
+  for (var k = 0; k < profile.length - 1; k++) {
+    var r0 = profile[k][0], y0 = profile[k][1], r1 = profile[k + 1][0], y1 = profile[k + 1][1];
+    var nr = (y1 - y0), ny = -(r1 - r0);
+    var l = Math.sqrt(nr * nr + ny * ny) || 1; nr /= l; ny /= l;
+    var base = pos.length / 3;
+    for (var s = 0; s <= sides; s++) {
+      var a = s / sides * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+      pos.push(r0 * ca, y0, r0 * sa, r1 * ca, y1, r1 * sa);
+      nor.push(nr * ca, ny, nr * sa, nr * ca, ny, nr * sa);
+    }
+    for (var q = 0; q < sides; q++) { var b = base + q * 2; idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2); }
+  }
+  return { pos: pos, nor: nor, idx: idx };
+}
+function semicircle(n) {
+  var p = [];
+  for (var i = 0; i <= n; i++) { var a = -Math.PI / 2 + Math.PI * i / n; p.push([Math.cos(a), Math.sin(a)]); }
+  return p;
+}
+var TPL = {
+  cone: lathe([[1, 0], [0, 1]], 7),
+  cyl: lathe([[1, 0], [1, 1]], 6),
+  sphere: lathe(semicircle(5), 8),
+  rock: lathe(semicircle(3), 5)
+};
+// voeg een (geschaalde, gedraaide, verplaatste) kopie van een sjabloon toe
+function addTpl(T, tpl, tx, ty, tz, sx, sy, sz, rot, col) {
+  var c = Math.cos(rot), s = Math.sin(rot), base = T.pos.length / 3;
+  for (var i = 0; i < tpl.pos.length; i += 3) {
+    var px = tpl.pos[i] * sx, py = tpl.pos[i + 1] * sy, pz = tpl.pos[i + 2] * sz;
+    T.pos.push(px * c + pz * s + tx, py + ty, -px * s + pz * c + tz);
+    var nx = tpl.nor[i] / sx, ny = tpl.nor[i + 1] / sy, nz = tpl.nor[i + 2] / sz;
+    var rx = nx * c + nz * s, rz = -nx * s + nz * c;
+    var l = Math.sqrt(rx * rx + ny * ny + rz * rz) || 1;
+    T.nor.push(rx / l, ny / l, rz / l);
+    T.col.push(col[0], col[1], col[2]);
+  }
+  for (var k = 0; k < tpl.idx.length; k++) T.idx.push(base + tpl.idx[k]);
+}
+
+function addPine(T, x, y, z, rot, v) {
+  var h = 7 + v * 7;
+  var tr = Math.max(0.22, h * 0.028);
+  addTpl(T, TPL.cyl, x, y, z, tr, h * 0.22, tr, rot, [0.33, 0.23, 0.14]);
+  for (var k = 0; k < 3; k++) {
+    var rad = h * (0.23 - 0.05 * k), hk = h * 0.42, y0 = y + h * (0.12 + 0.24 * k);
+    var sh = 0.85 + 0.3 * hash3(x, z, k);
+    addTpl(T, TPL.cone, x, y0, z, rad, hk, rad, rot + k, [0.09 * sh + 0.03 * v, 0.30 * sh + 0.1 * v, 0.15 * sh + 0.04 * v]);
+  }
+}
+function addRound(T, x, y, z, rot, v, v2) {
+  var h = 6 + v * 5;
+  var tr = Math.max(0.2, h * 0.035);
+  addTpl(T, TPL.cyl, x, y, z, tr, h * 0.5, tr, rot, [0.36, 0.26, 0.16]);
+  var col = v2 < 0.1 ? [0.78, 0.44, 0.14] : [0.20 + 0.10 * v, 0.46 + 0.14 * v, 0.17 + 0.05 * v];
+  addTpl(T, TPL.sphere, x, y + h * 0.66, z, h * 0.30, h * 0.27, h * 0.30, rot, col);
+  addTpl(T, TPL.sphere, x + h * 0.12, y + h * 0.52, z - h * 0.08, h * 0.2, h * 0.17, h * 0.2, rot, [col[0] * 0.85, col[1] * 0.85, col[2] * 0.85]);
+}
+function addBush(T, x, y, z, rot, v) {
+  var s = 0.7 + v * 0.8;
+  addTpl(T, TPL.sphere, x, y + s * 0.3, z, s, s * 0.7, s, rot, [0.22 + 0.08 * v, 0.46 + 0.1 * v, 0.2]);
+}
+function addRock(T, x, y, z, rot, v) {
+  var s = 0.6 + v * 1.4;
+  addTpl(T, TPL.rock, x, y - s * 0.1, z, s, s * 0.8, s * 0.9, rot, [0.50 + 0.1 * v, 0.50 + 0.1 * v, 0.52 + 0.1 * v]);
+}
+
+/* Stukken van het landschap: terrein, weg en bomen */
+var chunks = {};
+
+function buildChunk(c) {
+  var i0 = c * ROWS, i1 = i0 + ROWS;
+  ensurePath(i1 + 4);
+  var R = ROWS + 3, nr = ROWS + 1, a, j, r;
+  var gp = new Float32Array(R * NC * 3), yc = new Float32Array(R);
+  for (r = 0; r < R; r++) {
+    var i = Math.max(i0 - 1 + r, 0), s = i * DS;
+    yc[r] = yRoad(s);
+    for (j = 0; j < NC; j++) {
+      gnd(s, LAT[j]);
+      var o0 = (r * NC + j) * 3;
+      gp[o0] = G.x; gp[o0 + 1] = G.y; gp[o0 + 2] = G.z;
+    }
+  }
+  var pos = new Float32Array(nr * NC * 3), nor = new Float32Array(nr * NC * 3), col = new Float32Array(nr * NC * 3);
+  var cc = [0, 0, 0];
+  for (a = 0; a < nr; a++) {
+    r = a + 1;
+    for (j = 0; j < NC; j++) {
+      var o = (r * NC + j) * 3;
+      var ol = (r * NC + Math.max(j - 1, 0)) * 3, orr = (r * NC + Math.min(j + 1, NC - 1)) * 3;
+      var of = ((r + 1) * NC + j) * 3, ob = ((r - 1) * NC + j) * 3;
+      var rx = gp[orr] - gp[ol], ry = gp[orr + 1] - gp[ol + 1], rz = gp[orr + 2] - gp[ol + 2];
+      var fx = gp[of] - gp[ob], fy = gp[of + 1] - gp[ob + 1], fz = gp[of + 2] - gp[ob + 2];
+      var nx = ry * fz - rz * fy, ny = rz * fx - rx * fz, nz = rx * fy - ry * fx;
+      var l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+      nx /= l; ny /= l; nz /= l;
+      if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+      var q = (a * NC + j) * 3;
+      pos[q] = gp[o]; pos[q + 1] = gp[o + 1]; pos[q + 2] = gp[o + 2];
+      nor[q] = nx; nor[q + 1] = ny; nor[q + 2] = nz;
+      terrainColor(gp[o], gp[o + 2], gp[o + 1], yc[r], ny, Math.abs(LAT[j]), cc);
+      col[q] = cc[0]; col[q + 1] = cc[1]; col[q + 2] = cc[2];
+    }
+  }
+  var tidx = [];
+  for (a = 0; a < ROWS; a++) for (j = 0; j < NC - 1; j++) {
+    var p0 = a * NC + j, p1 = p0 + 1, p2 = p0 + NC, p3 = p2 + 1;
+    tidx.push(p0, p1, p2, p1, p3, p2);
+  }
+  var terrain = makeMesh({ pos: pos, nor: nor, col: col, idx: tidx });
+
+  // weg
+  var rp = [], rn = [], rc = [], ru = [], ridx = [];
+  for (a = 0; a < nr; a++) {
+    var ii = i0 + a, th = PT[ii], cs = Math.cos(th), sn = Math.sin(th);
+    var y = yRoad(ii * DS) + 0.02;
+    var ib = Math.max(ii - 1, 0);
+    var wfx = PX[ii + 1] - PX[ib], wfz = PZ[ii + 1] - PZ[ib], wfy = yRoad((ii + 1) * DS) - yRoad(ib * DS);
+    // normaal = rechts x vooruit
+    var wnx = -sn * wfy, wny = sn * wfx - cs * wfz, wnz = cs * wfy;
+    var wl = Math.sqrt(wnx * wnx + wny * wny + wnz * wnz) || 1;
+    wnx /= wl; wny /= wl; wnz /= wl;
+    for (var sd = -1; sd <= 1; sd += 2) {
+      rp.push(PX[ii] + cs * sd * ROAD_HW, y, PZ[ii] + sn * sd * ROAD_HW);
+      rn.push(wnx, wny, wnz);
+      rc.push(1, 1, 1);
+      ru.push(sd < 0 ? 0 : 1, ii * DS / 12);
+    }
+  }
+  for (a = 0; a < ROWS; a++) { var b0 = a * 2; ridx.push(b0, b0 + 1, b0 + 2, b0 + 1, b0 + 3, b0 + 2); }
+  var road = makeMesh({ pos: rp, nor: rn, col: rc, uv: ru, idx: ridx });
+
+  // bomen, struiken en stenen
+  var T = { pos: [], nor: [], col: [], idx: [] };
+  for (var ti = i0; ti < i1; ti++) {
+    for (var k = 0; k < 8; k++) {
+      if (T.pos.length / 3 > 56000) break;
+      var r1 = hash3(ti, k, 1), r2 = hash3(ti, k, 2), r3 = hash3(ti, k, 3), r4 = hash3(ti, k, 4);
+      var r5 = hash3(ti, k, 5), r6 = hash3(ti, k, 6), r7 = hash3(ti, k, 7);
+      var side = r1 < 0.5 ? -1 : 1;
+      var lat = side * (11 + Math.pow(r2, 1.7) * 150);
+      gnd((ti + r3) * DS, lat);
+      var dens = fbm(G.x * 0.006 + 31, G.z * 0.006) * 0.5 + 0.5;
+      var pr = clamp((dens - 0.40) * 3.2, 0, 1) * 0.9 + 0.04;
+      if (r4 > pr) continue;
+      var gx = G.x, gy = G.y, gz = G.z, rot = r6 * 6.2832;
+      if (r5 < 0.40) addPine(T, gx, gy, gz, rot, r7);
+      else if (r5 < 0.75) addRound(T, gx, gy, gz, rot, r7, r6);
+      else if (r5 < 0.88) addBush(T, gx, gy, gz, rot, r7);
+      else addRock(T, gx, gy, gz, rot, r7);
+    }
+  }
+  var trees = T.idx.length ? makeMesh(T) : null;
+  return { terrain: terrain, road: road, trees: trees };
+}
+function freeChunk(ch) { deleteMesh(ch.terrain); deleteMesh(ch.road); deleteMesh(ch.trees); }
+function clearChunks() { for (var k in chunks) { freeChunk(chunks[k]); } chunks = {}; }
+
+/* Wegtextuur (asfalt, lijnen, middenstreep) */
+function makeRoadTex() {
+  var cv = document.createElement('canvas'); cv.width = 256; cv.height = 512;
+  var g = cv.getContext('2d'), i;
+  g.fillStyle = '#8a7f6e'; g.fillRect(0, 0, 256, 512);
+  g.fillStyle = '#4a4b50'; g.fillRect(15, 0, 226, 512);
+  for (i = 0; i < 9000; i++) {
+    g.fillStyle = Math.random() < 0.5 ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.07)';
+    g.fillRect(Math.random() * 256, Math.random() * 512, 1.5, 1.5);
+  }
+  g.fillStyle = 'rgba(0,0,0,0.10)'; g.fillRect(55, 0, 26, 512); g.fillRect(175, 0, 26, 512);
+  g.fillStyle = '#d8d8d2'; g.fillRect(18, 0, 6, 512); g.fillRect(232, 0, 6, 512);
+  g.fillStyle = '#e6e0b4'; g.fillRect(125, 0, 6, 171);
+  var t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  if (anisoExt) gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, 8);
+  return t;
+}
+var roadTex = makeRoadTex();
+var whiteTex = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, whiteTex);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+/* ---------------------------------------------------------------
+   4a. Het autootje (alleen vormen, geen bestanden)
+   --------------------------------------------------------------- */
+function addQuad(M, a, b, c, d, color, center) {
+  var ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+  var vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
+  var nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+  var l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1; nx /= l; ny /= l; nz /= l;
+  var mx = (a[0] + b[0] + c[0] + d[0]) / 4 - center[0], my = (a[1] + b[1] + c[1] + d[1]) / 4 - center[1], mz = (a[2] + b[2] + c[2] + d[2]) / 4 - center[2];
+  if (nx * mx + ny * my + nz * mz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+  var base = M.pos.length / 3, pts = [a, b, c, d];
+  for (var i = 0; i < 4; i++) { M.pos.push(pts[i][0], pts[i][1], pts[i][2]); M.nor.push(nx, ny, nz); M.col.push(color[0], color[1], color[2]); }
+  M.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+}
+// blok met een boven- en onderkant; bw/bl = halve breedte/lengte onder, tw/tl boven, tz = verschuiving bovenkant
+function addFrustum(M, cx, y0, cz, bw, bl, tw, tl, h, tz, colors) {
+  var y1 = y0 + h, ctr = [cx, y0 + h / 2, cz + tz / 2];
+  var b0 = [cx - bw, y0, cz - bl], b1 = [cx + bw, y0, cz - bl], b2 = [cx + bw, y0, cz + bl], b3 = [cx - bw, y0, cz + bl];
+  var t0 = [cx - tw, y1, cz + tz - tl], t1 = [cx + tw, y1, cz + tz - tl], t2 = [cx + tw, y1, cz + tz + tl], t3 = [cx - tw, y1, cz + tz + tl];
+  addQuad(M, b0, b1, t1, t0, colors.front, ctr);   // voorkant (-z)
+  addQuad(M, b3, b2, t2, t3, colors.back, ctr);    // achterkant (+z)
+  addQuad(M, b0, b3, t3, t0, colors.side, ctr);    // links
+  addQuad(M, b1, b2, t2, t1, colors.side, ctr);    // rechts
+  addQuad(M, t0, t1, t2, t3, colors.top, ctr);     // bovenkant
+  addQuad(M, b0, b1, b2, b3, colors.top, ctr);     // onderkant
+}
+function newM() { return { pos: [], nor: [], col: [], idx: [] }; }
+
+var RED = [0.78, 0.14, 0.17], GLASS = [0.10, 0.14, 0.20], DARK = [0.08, 0.08, 0.09];
+var carBody = (function () {
+  var M = newM();
+  addFrustum(M, 0, 0.30, 0, 0.82, 2.05, 0.92, 2.15, 0.22, 0, { front: DARK, back: DARK, side: DARK, top: DARK });          // onderkant
+  addFrustum(M, 0, 0.50, 0, 0.92, 2.12, 0.90, 2.10, 0.42, 0, { front: RED, back: RED, side: RED, top: RED });             // romp
+  addFrustum(M, 0, 0.92, 0.35, 0.80, 1.15, 0.64, 0.70, 0.52, 0.25, { front: GLASS, back: GLASS, side: GLASS, top: RED }); // cabine
+  addFrustum(M, 0, 0.36, -2.1, 0.88, 0.10, 0.88, 0.10, 0.20, 0, { front: DARK, back: DARK, side: DARK, top: DARK });      // bumper voor
+  addFrustum(M, 0, 0.36, 2.1, 0.88, 0.10, 0.88, 0.10, 0.20, 0, { front: DARK, back: DARK, side: DARK, top: DARK });       // bumper achter
+  return makeMesh(M);
+})();
+var carTail = (function () {
+  var M = newM(), c = [1.0, 0.10, 0.08];
+  addFrustum(M, -0.62, 0.66, 2.12, 0.26, 0.04, 0.26, 0.04, 0.14, 0, { front: c, back: c, side: c, top: c });
+  addFrustum(M, 0.62, 0.66, 2.12, 0.26, 0.04, 0.26, 0.04, 0.14, 0, { front: c, back: c, side: c, top: c });
+  return makeMesh(M);
+})();
+var carHead = (function () {
+  var M = newM(), c = [1.0, 0.95, 0.80];
+  addFrustum(M, -0.62, 0.66, -2.12, 0.26, 0.04, 0.26, 0.04, 0.14, 0, { front: c, back: c, side: c, top: c });
+  addFrustum(M, 0.62, 0.66, -2.12, 0.26, 0.04, 0.26, 0.04, 0.14, 0, { front: c, back: c, side: c, top: c });
+  return makeMesh(M);
+})();
+var wheelMesh = (function () {
+  var M = newM();
+  function toX(t, col) {   // draai de as van y naar x
+    var p = [], n = [], c = [], i;
+    for (i = 0; i < t.pos.length; i += 3) { p.push(t.pos[i + 1], t.pos[i], t.pos[i + 2]); n.push(t.nor[i + 1], t.nor[i], t.nor[i + 2]); c.push(col[0], col[1], col[2]); }
+    var base = M.pos.length / 3;
+    for (i = 0; i < p.length; i++) { M.pos.push(p[i]); M.nor.push(n[i]); M.col.push(c[i]); }
+    for (i = 0; i < t.idx.length; i++) M.idx.push(base + t.idx[i]);
+  }
+  toX(lathe([[0, -0.13], [0.34, -0.13], [0.34, 0.13], [0, 0.13]], 14), [0.07, 0.07, 0.08]);
+  toX(lathe([[0, -0.14], [0.20, -0.14], [0.20, 0.14], [0, 0.14]], 10), [0.62, 0.62, 0.66]);
+  return makeMesh(M);
+})();
+var shadowMesh = (function () {
+  var pos = [], col = [], idx = [], n = 20;
+  pos.push(0, 0, 0); col.push(1, 0, 0);
+  for (var i = 0; i < n; i++) {
+    var a = i / n * Math.PI * 2;
+    pos.push(Math.cos(a) * 1.35, 0, Math.sin(a) * 2.7); col.push(0, 0, 0);
+  }
+  for (var j = 0; j < n; j++) idx.push(0, 1 + j, 1 + (j + 1) % n);
+  return {
+    bPos: makeBuffer(gl.ARRAY_BUFFER, new Float32Array(pos)),
+    bCol: makeBuffer(gl.ARRAY_BUFFER, new Float32Array(col)),
+    bIdx: makeBuffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx)),
+    count: idx.length
+  };
+})();
+
+/* ---------------------------------------------------------------
+   4b. Hemel: koepel, sterren, zon, maan, wolken
+   --------------------------------------------------------------- */
+var sky = (function () {
+  var pos = [], idx = [], LA = 12, LO = 20, R = 10, a, b;
+  for (a = 0; a <= LA; a++) {
+    var th = a / LA * Math.PI;
+    for (b = 0; b <= LO; b++) {
+      var pp = b / LO * Math.PI * 2;
+      pos.push(R * Math.sin(th) * Math.cos(pp), R * Math.cos(th), R * Math.sin(th) * Math.sin(pp));
+    }
+  }
+  for (a = 0; a < LA; a++) for (b = 0; b < LO; b++) {
+    var p0 = a * (LO + 1) + b, p1 = p0 + 1, p2 = p0 + LO + 1, p3 = p2 + 1;
+    idx.push(p0, p1, p2, p1, p3, p2);
+  }
+  return { bPos: makeBuffer(gl.ARRAY_BUFFER, new Float32Array(pos)), bIdx: makeBuffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx)), count: idx.length };
+})();
+var starBuf = (function () {
+  var p = [];
+  for (var i = 0; i < 600; i++) {
+    var y = 0.03 + Math.random() * 0.97, a = Math.random() * Math.PI * 2, r = Math.sqrt(1 - y * y);
+    p.push(10 * r * Math.cos(a), 10 * y, 10 * r * Math.sin(a));
+  }
+  return { buf: makeBuffer(gl.ARRAY_BUFFER, new Float32Array(p)), n: 600 };
+})();
+var quadBuf = gl.createBuffer();
+var quadData = new Float32Array(20);
+
+// plat vlak op de hemelkoepel in richting (dx,dy,dz)
+function domeQuad(skyVP, dx, dy, dz, hw, hh, color, alpha, mode, spin) {
+  var ux = dz, uy = 0, uz = -dx, ul = Math.sqrt(ux * ux + uz * uz);
+  if (ul < 1e-4) { ux = 1; uz = 0; ul = 1; }
+  ux /= ul; uz /= ul;
+  var vx = dy * uz - dz * uy, vy = dz * ux - dx * uz, vz = dx * uy - dy * ux;
+  var R = 10, cx = dx * R, cy = dy * R, cz = dz * R, k = 0;
+  var cor = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
+  for (var i = 0; i < 4; i++) {
+    var a = cor[i][0], b = cor[i][1];
+    quadData[k++] = cx + ux * a * hw * R + vx * b * hh * R;
+    quadData[k++] = cy + uy * a * hw * R + vy * b * hh * R;
+    quadData[k++] = cz + uz * a * hw * R + vz * b * hh * R;
+    quadData[k++] = a; quadData[k++] = b;
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, quadData, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
+  gl.uniform3f(domeProg.u.uColor, color[0], color[1], color[2]);
+  gl.uniform1f(domeProg.u.uAlpha, alpha);
+  gl.uniform1f(domeProg.u.uMode, mode);
+  gl.uniform1f(domeProg.u.uSpin, spin);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+var cloudQuads = (function () {
+  var out = [];
+  for (var i = 0; i < 9; i++) {
+    var az = Math.random() * 6.28, el = 0.10 + Math.random() * 0.5, size = 0.16 + Math.random() * 0.2;
+    var n = 4 + Math.floor(Math.random() * 3);
+    for (var k = 0; k < n; k++) {
+      var daz = (k - (n - 1) / 2) * size * 0.9 / Math.cos(el), del = (Math.random() - 0.5) * size * 0.25;
+      var ps = size * (0.55 + Math.random() * 0.5);
+      out.push({ az: az + daz, el: el + del, hw: ps, hh: ps * 0.42 });
+    }
+  }
+  return out;
+})();
+
+/* ---------------------------------------------------------------
+   Dag en nacht: kleuren per tijdstip
+   (0 = zonsopgang, 0.25 = dag, 0.5 = zonsondergang, 0.75 = nacht)
+   --------------------------------------------------------------- */
+var KEYS = [
+  { top: [0.35, 0.45, 0.68], fog: [0.96, 0.77, 0.66], sun: [1.0, 0.75, 0.55], sunI: 0.95, hSky: [0.62, 0.60, 0.72], hGnd: [0.30, 0.27, 0.24], hI: 0.60, stars: 0.1 },
+  { top: [0.27, 0.53, 0.90], fog: [0.78, 0.88, 0.96], sun: [1.0, 0.97, 0.90], sunI: 0.85, hSky: [0.68, 0.80, 0.98], hGnd: [0.33, 0.36, 0.25], hI: 0.75, stars: 0 },
+  { top: [0.24, 0.27, 0.55], fog: [0.92, 0.58, 0.46], sun: [1.0, 0.58, 0.38], sunI: 0.95, hSky: [0.55, 0.50, 0.66], hGnd: [0.28, 0.22, 0.20], hI: 0.55, stars: 0.1 },
+  { top: [0.02, 0.04, 0.12], fog: [0.09, 0.12, 0.23], sun: [0.5, 0.6, 0.95], sunI: 0.0, hSky: [0.18, 0.24, 0.45], hGnd: [0.06, 0.07, 0.10], hI: 0.50, stars: 1 }
+];
+function palette(tod) {
+  var f = (((tod % 1) + 1) % 1) * 4, i = Math.floor(f) % 4, j = (i + 1) % 4;
+  var u = smooth(f - Math.floor(f)), A = KEYS[i], B = KEYS[j];
+  return {
+    top: mix3(A.top, B.top, u), fog: mix3(A.fog, B.fog, u), sun: mix3(A.sun, B.sun, u),
+    sunI: A.sunI + (B.sunI - A.sunI) * u, hSky: mix3(A.hSky, B.hSky, u), hGnd: mix3(A.hGnd, B.hGnd, u),
+    hI: A.hI + (B.hI - A.hI) * u, stars: A.stars + (B.stars - A.stars) * u
+  };
+}
+
+/* ---------------------------------------------------------------
+   5a. Toestand van de auto (op de weg: s = afstand, d = zijwaarts,
+       phi = hoek t.o.v. de weg, v = snelheid in m/s)
+   --------------------------------------------------------------- */
+var car = { s: 0, d: 0, phi: 0, v: 0, steer: 0, x: 0, y: 0, z: 0, psi: 0, pitch: 0, roll: 0, wheel: 0 };
+var CRUISE_V = 25;
+var tod = 0.2, todAuto = true, cruise = ('ontouchstart' in window), assist = ('ontouchstart' in window), muted = false;
+var camMode = 0, camYaw = 0, t = 0;
+var isBraking = false, offRoad = false, helpVisible = true, helpTimer = 0;
+var keys = {}, touchL = false, touchR = false, mouseL = false, mouseR = false;
+var W = 1, H = 1, dpr = 1;
+
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = canvas.width = Math.max(1, Math.floor(window.innerWidth * dpr));
+  H = canvas.height = Math.max(1, Math.floor(window.innerHeight * dpr));
+}
+
+function placeCar() {
+  pathAt(car.s);
+  var c = Math.cos(PA.th), sn = Math.sin(PA.th);
+  car.x = PA.x + c * car.d; car.z = PA.z + sn * car.d;
+  car.psi = PA.th + car.phi;
+  car.y = surfaceY(car.s, car.d);
+}
+function resetWorld() {
+  clearChunks();
+  newWorldSeed();
+  car.s = 0; car.d = 0; car.phi = 0;
+  placeCar();
+  camYaw = car.psi;
+}
+
+/* ---------------------------------------------------------------
+   5b. Geluid: motor + wind
+   --------------------------------------------------------------- */
+var audio = null;
+function initAudio() {
+  if (audio) { if (audio.ac.state === 'suspended') audio.ac.resume(); return; }
+  try {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    var ac = new AC();
+    var osc = ac.createOscillator(); osc.type = 'sawtooth'; osc.frequency.value = 45;
+    var filt = ac.createBiquadFilter(); filt.type = 'lowpass'; filt.frequency.value = 380;
+    var gain = ac.createGain(); gain.gain.value = 0;
+    osc.connect(filt); filt.connect(gain); gain.connect(ac.destination); osc.start();
+    var len = ac.sampleRate * 2, buf = ac.createBuffer(1, len, ac.sampleRate), dat = buf.getChannelData(0);
+    for (var i = 0; i < len; i++) dat[i] = Math.random() * 2 - 1;
+    var src = ac.createBufferSource(); src.buffer = buf; src.loop = true;
+    var bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 500; bp.Q.value = 0.6;
+    var wg = ac.createGain(); wg.gain.value = 0;
+    src.connect(bp); bp.connect(wg); wg.connect(ac.destination); src.start();
+    audio = { ac: ac, osc: osc, filt: filt, gain: gain, wg: wg, bp: bp };
+    if (ac.state === 'suspended') ac.resume();
+  } catch (e) { audio = null; }
+}
+function updateAudio() {
+  if (!audio) return;
+  try {
+    var now = audio.ac.currentTime, sp = clamp(car.v / 45, 0, 1);
+    audio.osc.frequency.setTargetAtTime(42 + sp * 110, now, 0.1);
+    audio.filt.frequency.setTargetAtTime(280 + sp * 520, now, 0.1);
+    audio.gain.gain.setTargetAtTime(muted ? 0 : 0.016 + 0.035 * sp, now, 0.1);
+    audio.bp.frequency.setTargetAtTime(350 + sp * 900, now, 0.1);
+    audio.wg.gain.setTargetAtTime(muted ? 0 : 0.06 * sp * sp, now, 0.15);
+  } catch (e) { /* negeren */ }
+}
+
+/* ---------------------------------------------------------------
+   5c. Besturing
+   --------------------------------------------------------------- */
+var PREVENT = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'];
+window.addEventListener('keydown', function (e) {
+  keys[e.code] = true;
+  if (PREVENT.indexOf(e.code) >= 0) e.preventDefault();
+  initAudio();
+  switch (e.code) {
+    case 'KeyC': cruise = !cruise; break;
+    case 'KeyE': assist = !assist; break;
+    case 'KeyT': tod = ((Math.floor(tod * 4 + 0.0001) + 1) % 4) / 4; break;
+    case 'KeyL': todAuto = !todAuto; break;
+    case 'KeyN': resetWorld(); break;
+    case 'KeyM': muted = !muted; break;
+    case 'KeyV': camMode = (camMode + 1) % 2; break;
+    case 'KeyR': car.d = 0; car.phi = 0; break;
+    case 'KeyH': helpVisible = !helpVisible; helpTimer = 0; break;
+  }
+});
+window.addEventListener('keyup', function (e) { keys[e.code] = false; });
+window.addEventListener('blur', function () { keys = {}; touchL = touchR = mouseL = mouseR = false; });
+function setTouches(e) {
+  touchL = false; touchR = false;
+  for (var i = 0; i < e.touches.length; i++) { if (e.touches[i].clientX < window.innerWidth / 2) touchL = true; else touchR = true; }
+}
+['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach(function (ev) {
+  window.addEventListener(ev, function (e) { setTouches(e); initAudio(); e.preventDefault(); }, { passive: false });
+});
+window.addEventListener('mousedown', function (e) {
+  initAudio();
+  if (e.clientX < window.innerWidth / 2) { mouseL = true; mouseR = false; } else { mouseR = true; mouseL = false; }
+});
+window.addEventListener('mouseup', function () { mouseL = false; mouseR = false; });
+window.addEventListener('resize', resize);
+
+/* ---------------------------------------------------------------
+   5d. Natuurkunde van de auto
+   --------------------------------------------------------------- */
+function update(dt) {
+  var left = keys.ArrowLeft || keys.KeyA || touchL || mouseL;
+  var right = keys.ArrowRight || keys.KeyD || touchR || mouseR;
+  var thr = keys.ArrowUp || keys.KeyW;
+  var brk = keys.ArrowDown || keys.KeyS;
+  var hb = keys.Space;
+  isBraking = !!(brk || hb);
+
+  // snelheid
+  offRoad = Math.abs(car.d) > ROAD_HW + 0.3;
+  var acc = 0;
+  if (thr) acc += 7.5 * (1 - car.v / 50);
+  else if (cruise && !isBraking) acc += clamp((CRUISE_V - car.v) * 1.1, -3.5, 4.5);
+  if (brk) acc -= 13;
+  if (hb) acc -= 20;
+  acc -= 0.0007 * car.v * car.v + 0.2;
+  if (offRoad) acc -= 3 + (car.v > 12 ? (car.v - 12) * 0.9 : 0);
+  car.v = Math.max(0, car.v + acc * dt);
+
+  // sturen
+  var sp = car.v;
+  var wmax = Math.min(1.15, 8 / Math.max(sp, 1)) * Math.min(1, sp / 3.5);
+  var tgt = (right ? 1 : 0) - (left ? 1 : 0);
+  var kap = kappa(car.s);
+  if (tgt === 0 && assist) {
+    var wdes = kap * sp - 1.8 * car.phi - 0.05 * car.d;
+    tgt = wmax > 0.01 ? clamp(wdes / wmax, -1, 1) : 0;
+  }
+  car.steer += (tgt - car.steer) * Math.min(1, dt * (tgt === 0 ? 9 : 6));
+  var omega = car.steer * wmax;
+
+  // beweging langs de weg
+  var sd = car.v * Math.cos(car.phi) / Math.max(0.3, 1 - kap * car.d);
+  car.s += sd * dt;
+  car.d += car.v * Math.sin(car.phi) * dt;
+  car.phi += (omega - kap * sd) * dt;
+  car.phi = clamp(car.phi, -1.3, 1.3);
+
+  // onzichtbare rand naast de berm
+  var LIM = 9;
+  if (Math.abs(car.d) > LIM) {
+    var sg = car.d > 0 ? 1 : -1;
+    car.d = sg * LIM;
+    if (car.phi * sg > 0) car.phi *= 0.7;
+    car.v *= Math.max(0, 1 - 1.5 * dt);
+  }
+  car.wheel += car.v * dt / 0.34;
+
+  placeCar();
+  var sl = (surfaceY(car.s + 2, car.d) - surfaceY(car.s - 2, car.d)) / 4;
+  var pt = Math.atan(sl);
+  car.pitch += (pt - car.pitch) * Math.min(1, dt * 8);
+  var rt = clamp(omega * car.v * 0.004, -0.06, 0.06);
+  car.roll += (rt - car.roll) * Math.min(1, dt * 6);
+
+  if (todAuto) tod = (tod + dt / 260) % 1;
+  updateAudio();
+
+  if (helpVisible) { helpTimer += dt; helpEl.style.opacity = helpTimer > 14 ? '0' : '0.9'; }
+  else helpEl.style.opacity = '0';
+
+  // landschap bijhouden
+  var cMin = Math.max(0, Math.floor((car.s - BEHIND) / CH)), cMax = Math.floor((car.s + AHEAD) / CH);
+  var built = 0, c;
+  for (c = cMin; c <= cMax; c++) {
+    if (!chunks[c] && built < 3) { chunks[c] = buildChunk(c); built++; }
+  }
+  for (var key in chunks) {
+    var ci = parseInt(key, 10);
+    if (ci < cMin || ci > cMax + 2) { freeChunk(chunks[key]); delete chunks[key]; }
+  }
+}
+
+/* ---------------------------------------------------------------
+   Tekenen
+   --------------------------------------------------------------- */
+var IDENT = m4id();
+function render() {
+  var pal = palette(tod);
+  var ang = tod * Math.PI * 2, sunY = Math.sin(ang);
+  var sl = Math.sqrt(0.9 * 0.9 * Math.cos(ang) * Math.cos(ang) + sunY * sunY + 0.45 * 0.45);
+  var sdx = -Math.cos(ang) * 0.9 / sl, sdy = sunY / sl, sdz = -0.45 / sl;
+  var fs = clamp(sunY * 2.5 + 0.55, 0, 1), fm = clamp(-sunY * 2.5 + 0.55, 0, 1);
+  var dayF = clamp(sunY * 2 + 0.6, 0.1, 1);
+
+  // camera
+  var fov = (60 + 14 * clamp(car.v / 45, 0, 1)) * Math.PI / 180;
+  var ex, ey, ez, tx, ty, tz;
+  if (camMode === 0) {
+    camYaw += (car.psi - camYaw) * Math.min(1, 0.033 * 3.5);
+    var back = 8.5;
+    ex = car.x - Math.sin(camYaw) * back; ez = car.z + Math.cos(camYaw) * back;
+    ey = Math.max(car.y + 3.0, yRoad(Math.max(car.s - back, 0)) + 1.8);
+    tx = car.x + Math.sin(camYaw) * 7; tz = car.z - Math.cos(camYaw) * 7; ty = car.y + 1.3;
+  } else {
+    camYaw = car.psi;
+    var cp = Math.cos(car.pitch), sp2 = Math.sin(car.pitch);
+    ex = car.x + Math.sin(car.psi) * 0.2; ez = car.z - Math.cos(car.psi) * 0.2; ey = car.y + 1.2;
+    tx = ex + Math.sin(car.psi) * cp * 20; tz = ez - Math.cos(car.psi) * cp * 20; ty = ey + sp2 * 20;
+  }
+  var asp = W / H;
+  var proj = m4persp(fov, asp, 0.5, 700);
+  var vp = m4mul(proj, m4look(ex, ey, ez, tx, ty, tz));
+  var skyVP = m4mul(m4persp(fov, asp, 0.1, 100), m4look(0, 0, 0, tx - ex, ty - ey, tz - ez));
+
+  gl.viewport(0, 0, W, H);
+  gl.clearColor(pal.fog[0], pal.fog[1], pal.fog[2], 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.disable(gl.CULL_FACE);
+
+  /* ---- hemel ---- */
+  gl.disable(gl.DEPTH_TEST);
+  gl.depthMask(false);
+  gl.useProgram(skyProg.p);
+  gl.uniformMatrix4fv(skyProg.u.uSkyVP, false, skyVP);
+  gl.uniform3fv(skyProg.u.uTop, pal.top);
+  gl.uniform3fv(skyProg.u.uBottom, pal.fog);
+  enableAttribs(1);
+  gl.bindBuffer(gl.ARRAY_BUFFER, sky.bPos); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sky.bIdx);
+  gl.drawElements(gl.TRIANGLES, sky.count, gl.UNSIGNED_SHORT, 0);
+
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  if (pal.stars > 0.02) {
+    gl.useProgram(starProg.p);
+    gl.uniformMatrix4fv(starProg.u.uSkyVP, false, skyVP);
+    gl.uniform1f(starProg.u.uSize, Math.max(1.5, 1.6 * dpr));
+    gl.uniform1f(starProg.u.uAlpha, pal.stars * 0.9);
+    enableAttribs(1);
+    gl.bindBuffer(gl.ARRAY_BUFFER, starBuf.buf); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.POINTS, 0, starBuf.n);
+  }
+
+  gl.useProgram(domeProg.p);
+  gl.uniformMatrix4fv(domeProg.u.uSkyVP, false, skyVP);
+  enableAttribs(2);
+  if (sunY > -0.12) {                       // zon (opgeteld licht)
+    var vis = clamp((sunY + 0.12) / 0.3, 0, 1);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    domeQuad(skyVP, sdx, sdy, sdz, 1.1, 1.1, pal.sun, 0.30 * vis, 0, 0);
+    domeQuad(skyVP, sdx, sdy, sdz, 0.30, 0.30, [1.0, 0.96, 0.85], vis, 1, 0);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  }
+  if (-sunY > -0.12) {                      // maan
+    var mv = clamp((-sunY + 0.12) / 0.3, 0, 1);
+    domeQuad(skyVP, -sdx, -sdy, -sdz, 0.2, 0.2, [0.92, 0.94, 0.98], mv, 2, 0);
+  }
+  var cc = mix3([1, 1, 1], pal.fog, 0.35);
+  var ccol = [cc[0] * (0.25 + 0.75 * dayF), cc[1] * (0.25 + 0.75 * dayF), cc[2] * (0.3 + 0.7 * dayF)];
+  for (var i = 0; i < cloudQuads.length; i++) {
+    var q = cloudQuads[i], ce = Math.cos(q.el);
+    domeQuad(skyVP, Math.sin(q.az) * ce, Math.sin(q.el), -Math.cos(q.az) * ce, q.hw, q.hh, ccol, 0.55, 0, t * 0.003);
+  }
+  gl.disable(gl.BLEND);
+
+  /* ---- wereld ---- */
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+  gl.depthMask(true);
+  gl.useProgram(worldProg.p);
+  var u = worldProg.u;
+  var sunCol = [pal.sun[0] * pal.sunI * fs, pal.sun[1] * pal.sunI * fs, pal.sun[2] * pal.sunI * fs];
+  var moonCol = [0.35 * 0.55 * fm, 0.42 * 0.55 * fm, 0.70 * 0.55 * fm];
+  var cp2 = Math.cos(car.pitch), sp3 = Math.sin(car.pitch);
+  var hdx = Math.sin(car.psi) * cp2, hdy = sp3 - 0.04, hdz = -Math.cos(car.psi) * cp2;
+  var hl = Math.sqrt(hdx * hdx + hdy * hdy + hdz * hdz);
+  var headOn = clamp((0.6 - clamp(sunY * 2.5 + 0.55, 0, 1)) / 0.4, 0, 1);
+  gl.uniformMatrix4fv(u.uVP, false, vp);
+  gl.uniform3f(u.uCam, ex, ey, ez);
+  gl.uniform3f(u.uSunDir, sdx, sdy, sdz);
+  gl.uniform3fv(u.uSunCol, sunCol);
+  gl.uniform3f(u.uMoonDir, -sdx, -sdy, -sdz);
+  gl.uniform3fv(u.uMoonCol, moonCol);
+  gl.uniform3f(u.uHemiSky, pal.hSky[0] * pal.hI, pal.hSky[1] * pal.hI, pal.hSky[2] * pal.hI);
+  gl.uniform3f(u.uHemiGnd, pal.hGnd[0] * pal.hI, pal.hGnd[1] * pal.hI, pal.hGnd[2] * pal.hI);
+  gl.uniform3fv(u.uFogCol, pal.fog);
+  gl.uniform1f(u.uFogNear, FOG_NEAR);
+  gl.uniform1f(u.uFogFar, FOG_FAR);
+  gl.uniform1f(u.uHead, headOn);
+  gl.uniform3f(u.uHeadPos, car.x + Math.sin(car.psi) * 2.2, car.y + 0.7, car.z - Math.cos(car.psi) * 2.2);
+  gl.uniform3f(u.uHeadDir, hdx / hl, hdy / hl, hdz / hl);
+  gl.uniform1f(u.uEmis, 0);
+  gl.uniformMatrix4fv(u.uModel, false, IDENT);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.uniform1i(u.uTex, 0);
+
+  var key, ch;
+  gl.bindTexture(gl.TEXTURE_2D, whiteTex);
+  gl.uniform1f(u.uUseTex, 0);
+  for (key in chunks) { ch = chunks[key]; drawMesh(ch.terrain); if (ch.trees) drawMesh(ch.trees); }
+  gl.bindTexture(gl.TEXTURE_2D, roadTex);
+  gl.uniform1f(u.uUseTex, 1);
+  gl.enable(gl.POLYGON_OFFSET_FILL);
+  gl.polygonOffset(-2, -2);
+  for (key in chunks) drawMesh(chunks[key].road);
+  gl.disable(gl.POLYGON_OFFSET_FILL);
+  gl.bindTexture(gl.TEXTURE_2D, whiteTex);
+  gl.uniform1f(u.uUseTex, 0);
+
+  // auto
+  if (camMode === 0) {
+    var bob = Math.sin(t * 17) * 0.012 * clamp(car.v / 30, 0, 1) + (offRoad ? (Math.random() - 0.5) * 0.04 * clamp(car.v / 20, 0, 1) : 0);
+    var carBase = m4mul(m4T(car.x, car.y + bob, car.z), m4RY(-car.psi));
+    var carM = m4mul(carBase, m4mul(m4RX(car.pitch), m4RZ(car.roll)));
+    gl.uniformMatrix4fv(u.uModel, false, carM);
+    drawMesh(carBody);
+    gl.uniform1f(u.uEmis, isBraking ? 1.6 : 0.55);
+    drawMesh(carTail);
+    gl.uniform1f(u.uEmis, 0.4 + 1.0 * headOn);
+    drawMesh(carHead);
+    gl.uniform1f(u.uEmis, 0);
+    var wx = [-0.9, 0.9, -0.9, 0.9], wz = [-1.35, -1.35, 1.35, 1.35];
+    for (var w = 0; w < 4; w++) {
+      var wm = m4mul(carM, m4T(wx[w], 0.34, wz[w]));
+      if (w < 2) wm = m4mul(wm, m4RY(-car.steer * 0.45));
+      wm = m4mul(wm, m4RX(-car.wheel));
+      gl.uniformMatrix4fv(u.uModel, false, wm);
+      drawMesh(wheelMesh);
+    }
+
+    // zachte schaduw onder de auto
+    gl.useProgram(flatProg.p);
+    gl.uniformMatrix4fv(flatProg.u.uVP, false, vp);
+    gl.uniformMatrix4fv(flatProg.u.uModel, false, m4mul(m4mul(m4T(car.x, car.y + 0.04, car.z), m4RY(-car.psi)), m4RX(car.pitch)));
+    gl.uniform4f(flatProg.u.uColor, 0, 0, 0, 0.45);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(-4, -4);
+    enableAttribs(2);
+    gl.bindBuffer(gl.ARRAY_BUFFER, shadowMesh.bPos); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, shadowMesh.bCol); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shadowMesh.bIdx);
+    gl.drawElements(gl.TRIANGLES, shadowMesh.count, gl.UNSIGNED_SHORT, 0);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+  }
+}
+
+/* ---------------------------------------------------------------
+   Scherminformatie en start
+   --------------------------------------------------------------- */
+var hudT = 0, PHASES = ['zonsopgang', 'dag', 'zonsondergang', 'nacht'];
+function updateHud(dt) {
+  hudT += dt;
+  if (hudT < 0.1) return;
+  hudT = 0;
+  speedEl.innerHTML = Math.round(car.v * 3.6) + '<small>km/h</small>';
+  subEl.textContent = (car.s / 1000).toFixed(1) + ' km  ·  ' + PHASES[Math.round(tod * 4) % 4] +
+    '  ·  cruise ' + (cruise ? 'aan' : 'uit') + '  ·  stuurhulp ' + (assist ? 'aan' : 'uit');
+}
+helpEl.innerHTML = ('ontouchstart' in window)
+  ? 'Houd je vinger links of rechts op het scherm om te sturen'
+  : '↑ / W gas &nbsp;·&nbsp; ↓ / S remmen &nbsp;·&nbsp; spatie handrem &nbsp;·&nbsp; ← → / A D sturen &nbsp;·&nbsp; C cruise &nbsp;·&nbsp; E stuurhulp &nbsp;·&nbsp; V camera &nbsp;·&nbsp; T tijdstip &nbsp;·&nbsp; L tijd vast &nbsp;·&nbsp; N nieuwe weg &nbsp;·&nbsp; R terug op de weg &nbsp;·&nbsp; M geluid &nbsp;·&nbsp; H hulp';
+
+resize();
+placeCar();
+camYaw = car.psi;
+(function prebuild() {
+  var cMax = Math.floor((car.s + AHEAD) / CH);
+  for (var c = 0; c <= cMax; c++) chunks[c] = buildChunk(c);
+})();
+
+var last = performance.now();
+function frame(now) {
+  var dt = clamp((now - last) / 1000, 0, 0.05);
+  last = now;
+  t += dt;
+  update(dt);
+  render();
+  updateHud(dt);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+}   // einde start()
+})();
+</script>
+</body>
+</html>
