@@ -129,7 +129,7 @@ var ROWS = 12;              // rijen per stuk (chunk)
 var CH = DS * ROWS;         // lengte van een stuk: 60 m
 var ROAD_HW = 4.2;          // breedte van één rijstrook per kant
 // halve wegbreedte op afstand s: soms 1, soms 2 of 3 banen per kant
-function roadHW(s) { return ROAD_HW * (1 + 2 * smooth(1.4 * Math.sin(s * 0.0006 + ph[7]))); }          // halve wegbreedte
+function roadHW(s) { return ROAD_HW * (1 + smooth(1.4 * Math.sin(s * 0.0006 + ph[7]))); }   // 1 of 2 banen per kant          // halve wegbreedte
 var LAT = [-440,-300,-200,-130,-85,-55,-35,-22,-14,-9,-5.5,-4, 0, 4,5.5,9,14,22,35,55,85,130,200,300,440];
 var NC = LAT.length;
 var FOG_NEAR = 30, FOG_FAR = 430;
@@ -197,12 +197,15 @@ function gnd(s, lat) {
   var y = yRoad(s) - 0.06 * (1 - smooth((al - hw - 1.3) / 8));
   var bl = smooth((al - hw - 2.8) / 90);
   if (bl > 0) y += bl * (45 * fbm(x * 0.003, z * 0.003) + 9 * fbm(x * 0.011 + 100, z * 0.011 + 50));
+  var wf = stationFlat(s, lat, hw);                  // bij het tankstation vlak terrein dat aansluit op de weg
+  if (wf > 0) y += (yRoad(s) - 0.02 - y) * wf;
   G.x = x; G.y = y; G.z = z;
 }
 // hoogte van het oppervlak waar de auto op rijdt
 function surfaceY(s, d) {
   var al = Math.abs(d), yr = yRoad(s) + 0.02, hw = roadHW(s);
   if (al <= hw) return yr;
+  if (onAccess(s, d)) return yRoad(s) + 0.035;      // afslag en tankstation-terrein
   gnd(s, d);
   if (al < hw + 0.6) { var t = (al - hw) / 0.6; return yr + (G.y - yr) * t; }
   return G.y;
@@ -498,7 +501,7 @@ function buildChunk(c) {
       rp.push(PX[jj] + cs * sd * hwS, y, PZ[jj] + sn * sd * hwS);
       rn.push(wnx, wny, wnz);
       rc.push(1, 1, 1);
-      ru.push(sd < 0 ? 0 : 1, ii * DS / 12);
+      ru.push(sd * hwS / 8, ii * DS / 12);
     }
   }
   for (a = 0; a < ROWS; a++) { var b0 = a * 2; ridx.push(b0, b0 + 1, b0 + 2, b0 + 1, b0 + 3, b0 + 2); }
@@ -529,31 +532,54 @@ function buildChunk(c) {
     }
   }
   var trees = T.idx.length ? makeMesh(T) : null;
-  return { terrain: terrain, road: road, trees: trees, obs: obs };
+  return { terrain: terrain, road: road, trees: trees, obs: obs, lines: buildLines(i0) };
 }
-function freeChunk(ch) { deleteMesh(ch.terrain); deleteMesh(ch.road); deleteMesh(ch.trees); }
+// wegmarkeringen als echte geometrie: middenlijn, randlijnen en de streep tussen de banen
+function buildLines(i0) {
+  var P = [], N = [], C = [], I = [], j, ii, jj, pts = [], a, hw;
+  for (j = 0; j <= ROWS; j++) {
+    ii = i0 + j; jj = ii + OFF;
+    pts.push({ x: PX[jj], z: PZ[jj], cs: Math.cos(PT[jj]), sn: Math.sin(PT[jj]), y: yRoad(ii * DS) + 0.03, hw: roadHW(ii * DS) });
+  }
+  function seg(k, dA, dB, col) {
+    var p = pts[k], q = pts[k + 1], base = P.length / 3;
+    P.push(p.x + p.cs * dA, p.y, p.z + p.sn * dA, p.x + p.cs * dB, p.y, p.z + p.sn * dB,
+           q.x + q.cs * dA, q.y, q.z + q.sn * dA, q.x + q.cs * dB, q.y, q.z + q.sn * dB);
+    for (var m = 0; m < 4; m++) { N.push(0, 1, 0); C.push(col[0], col[1], col[2]); }
+    I.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+  }
+  var YEL = [0.95, 0.80, 0.25], WHT = [0.95, 0.95, 0.93];
+  for (j = 0; j < ROWS; j++) {
+    a = pts[j]; hw = a.hw;
+    seg(j, -0.08, 0.08, YEL);                                  // middenlijn
+    seg(j, hw - 0.5, hw - 0.3, WHT);                           // randlijn rechts
+    seg(j, -hw + 0.3, -hw + 0.5, WHT);                         // randlijn links
+    if (j % 2 === 0 && hw > 4.6) {                             // streep tussen de banen (stippel)
+      seg(j, 4.1, 4.3, WHT);
+      seg(j, -4.3, -4.1, WHT);
+    }
+  }
+  return makeMesh({ pos: P, nor: N, col: C, idx: I });
+}
+function freeChunk(ch) { deleteMesh(ch.terrain); deleteMesh(ch.road); deleteMesh(ch.trees); deleteMesh(ch.lines); }
 function clearChunks() { for (var k in chunks) { freeChunk(chunks[k]); } chunks = {}; }
 
 /* Wegtextuur (asfalt, lijnen, middenstreep) */
 function makeRoadTex() {
   var cv = document.createElement('canvas'); cv.width = 256; cv.height = 512;
   var g = cv.getContext('2d'), i;
-  g.fillStyle = '#8a7f6e'; g.fillRect(0, 0, 256, 512);
-  g.fillStyle = '#4a4b50'; g.fillRect(15, 0, 226, 512);
+  g.fillStyle = '#4a4b50'; g.fillRect(0, 0, 256, 512);
   for (i = 0; i < 9000; i++) {
     g.fillStyle = Math.random() < 0.5 ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.07)';
     g.fillRect(Math.random() * 256, Math.random() * 512, 1.5, 1.5);
   }
-  g.fillStyle = 'rgba(0,0,0,0.10)'; g.fillRect(55, 0, 26, 512); g.fillRect(175, 0, 26, 512);
-  g.fillStyle = '#d8d8d2'; g.fillRect(18, 0, 6, 512); g.fillRect(232, 0, 6, 512);
-  g.fillStyle = '#e6e0b4'; g.fillRect(125, 0, 6, 171);
   var t = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, t);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
   gl.generateMipmap(gl.TEXTURE_2D);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
   if (anisoExt) gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, 8);
   return t;
@@ -864,7 +890,7 @@ function update(dt) {
   }
 
   // snelheid (car.v is negatief als je achteruit rijdt)
-  offRoad = Math.abs(car.d) > roadHW(car.s) + 0.3;
+  offRoad = Math.abs(car.d) > roadHW(car.s) + 0.3 && !onAccess(car.s, car.d);
   var acc = 0, av = Math.abs(car.v);
   if (thr && car.fuel > 0) acc += 7.5 * car.accM * (1 - Math.max(car.v, 0) / (50 * car.topM));
   else if (cruise && !isBraking) acc += clamp((CRUISE_V - car.v) * 1.1, -3.5, 4.5);
@@ -990,6 +1016,13 @@ function addCarBody(M, shape, col) {
     addFrustum(M, 0, 0.50, 0, 0.92, 2.12, 0.90, 2.10, 0.42, 0, C);
     addFrustum(M, 0, 0.92, 0.35, 0.80, 1.15, 0.64, 0.70, 0.52, 0.25, { front: GLASS, back: GLASS, side: GLASS, top: col });
   }
+  // details voor alle personenauto's: wielen, grille en zijramen
+  var hl = SHAPE_HL[shape], i, j;
+  for (i = -1; i <= 1; i += 2) for (j = -1; j <= 1; j += 2)
+    addFrustum(M, i * 0.93, 0.05, j * hl * 0.6, 0.10, 0.28, 0.10, 0.28, 0.48, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+  addFrustum(M, 0, 0.42, -hl - 0.01, 0.55, 0.03, 0.55, 0.03, 0.14, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+  for (i = -1; i <= 1; i += 2)
+    for (j = -1; j <= 1; j += 2) addFrustum(M, i * 0.93, 0.50, j * hl * 0.1, 0.02, 0.22, 0.02, 0.22, 0.10, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
 }
 // een voertuig: 0-3 personenauto's, 4 motor, 5 vrachtwagen, 6 bus
 function vehMesh(kind, col, lights) {
@@ -1008,6 +1041,9 @@ function vehMesh(kind, col, lights) {
     addFrustum(M, 0, 0.00, 0.85, 0.08, 0.30, 0.08, 0.30, 0.62, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
     addFrustum(M, 0, 0.40, 0.00, 0.16, 0.85, 0.16, 0.85, 0.25, 0, { front: col, back: col, side: col, top: col });
     addFrustum(M, 0, 0.70, 0.20, 0.18, 0.28, 0.18, 0.28, 0.42, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+    addFrustum(M, 0, 0.70, 0.15, 0.17, 0.28, 0.17, 0.28, 0.42, 0, { front: col, back: col, side: col, top: col });   // rijder
+    addFrustum(M, 0, 1.12, 0.18, 0.13, 0.13, 0.13, 0.13, 0.24, 0, { front: [0.95, 0.85, 0.35], back: [0.95, 0.85, 0.35], side: [0.95, 0.85, 0.35], top: [0.95, 0.85, 0.35] });  // helm
+    addFrustum(M, 0, 0.62, -0.92, 0.08, 0.05, 0.08, 0.05, 0.14, 0, { front: WHITE_LIGHT, back: WHITE_LIGHT, side: WHITE_LIGHT, top: WHITE_LIGHT });  // koplamp
   } else if (kind === 5) {                                          // vrachtwagen
     addFrustum(M, 0, 0.55, 1.40, 1.15, 2.90, 1.15, 2.90, 2.20, 0, { front: col, back: col, side: col, top: col });
     addFrustum(M, 0, 0.55, -2.80, 1.10, 1.30, 1.10, 1.30, 1.60, 0, { front: col, back: col, side: col, top: col });
@@ -1016,12 +1052,22 @@ function vehMesh(kind, col, lights) {
       addFrustum(M, i * 0.98, 0.00, -2.6, 0.18, 0.45, 0.18, 0.45, 0.55, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
       addFrustum(M, i * 0.98, 0.00, 2.6, 0.18, 0.45, 0.18, 0.45, 0.55, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
     }
+    for (i = -1; i <= 1; i += 2) {                                  // koplampen en grille
+      addFrustum(M, i * 0.75, 0.9, -2.93, 0.2, 0.03, 0.2, 0.03, 0.2, 0, { front: WHITE_LIGHT, back: WHITE_LIGHT, side: WHITE_LIGHT, top: WHITE_LIGHT });
+    }
+    addFrustum(M, 0, 0.55, -2.94, 0.6, 0.03, 0.6, 0.03, 0.22, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
   } else {                                                          // bus
     addFrustum(M, 0, 0.50, 0, 1.25, 4.20, 1.25, 4.20, 2.30, 0, { front: col, back: col, side: col, top: col });
     addFrustum(M, 0, 1.45, 0, 1.27, 3.20, 1.27, 3.20, 0.50, 0, { front: GLASS, back: GLASS, side: GLASS, top: GLASS });
     L = RED_LIGHT;
     addFrustum(M, -0.85, 0.80, 4.22, 0.22, 0.04, 0.22, 0.04, 0.16, 0, { front: L, back: L, side: L, top: L });
     addFrustum(M, 0.85, 0.80, 4.22, 0.22, 0.04, 0.22, 0.04, 0.16, 0, { front: L, back: L, side: L, top: L });
+    for (i = -1; i <= 1; i += 2) {                                  // zijramen en wielen
+      for (var z = -3.6; z <= 3.61; z += 1.2)
+        addFrustum(M, i * 1.255, 1.5, z, 0.03, 0.45, 0.03, 0.45, 0.7, 0, { front: GLASS, back: GLASS, side: GLASS, top: GLASS });
+      addFrustum(M, i * 1.2, 0.05, -3.0, 0.12, 0.45, 0.12, 0.45, 0.5, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+      addFrustum(M, i * 1.2, 0.05, 3.0, 0.12, 0.45, 0.12, 0.45, 0.5, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+    }
   }
   return makeMesh(M);
 }
@@ -1090,6 +1136,7 @@ function updateTraffic(dt) {
 function crashedAt(s, d) {
   var k, i, o, ds, dd, ob;
   if (trainHitAt(s, d)) return true;
+  if (stationHitAt(s, d)) return true;
   for (k in chunks) {
     ob = chunks[k].obs;
     for (i = 0; i < ob.length; i++) {
@@ -1238,6 +1285,9 @@ function render() {
   gl.enable(gl.POLYGON_OFFSET_FILL);
   gl.polygonOffset(-2, -2);
   for (key in chunks) drawMesh(chunks[key].road);
+  gl.uniform1f(u.uUseTex, 0);
+  for (key in chunks) drawMesh(chunks[key].lines);
+  gl.uniform1f(u.uUseTex, 1);
   gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.bindTexture(gl.TEXTURE_2D, whiteTex);
   gl.uniform1f(u.uUseTex, 0);
@@ -1433,6 +1483,57 @@ function buildStation(k) {
   P.push(blockPart(sg + 12, hw + 1, 3.4, 2.0, 0.2, 1.0, [0.90, 0.20, 0.15]));
   return P;
 }
+// afslag van de weg naar het terrein (rechts) en weer terug: een lint van 4,4 m breed
+// ligt op de grens van de weg en het terrein en sluit aan op de voorkant van het station
+function stationFlat(s, lat, hw) {
+  if (lat <= hw) return 0;
+  var k = Math.round((s - 900) / STATION_STEP), kk, sg, ds, along, across, w = 0;
+  for (kk = k - 1; kk <= k + 1; kk++) {
+    sg = stationS(kk); ds = Math.abs(s - sg);
+    if (ds > 60) continue;
+    along = 1 - smooth((ds - 46) / 12);
+    across = 1 - smooth((lat - roadHW(sg) - 14) / 6);
+    w = Math.max(w, along * across * smooth((lat - hw) / 1.5));
+  }
+  return w;
+}
+// ligt (s,d) op het terrein of op de afslag van een tankstation?
+function onAccess(s, d) {
+  var k = Math.round((s - 900) / STATION_STEP), kk, sg, hw, ds, t, dc;
+  for (kk = k - 1; kk <= k + 1; kk++) {
+    sg = stationS(kk); hw = roadHW(sg); ds = s - sg;
+    if (Math.abs(ds) > 45) continue;
+    if (Math.abs(ds) <= 15 && d > hw && d < hw + 10.4) return true;   // het terrein zelf
+    if (ds < -15) { t = (ds + 45) / 30; dc = hw + 1.7 + 2.3 * smooth(t); }
+    else if (ds > 15) { t = (ds - 15) / 30; dc = hw + 1.7 + 2.3 * (1 - smooth(t)); }
+    else continue;
+    if (Math.abs(d - dc) < 2.4) return true;
+  }
+  return false;
+}
+// het lint van de afslag als één mesh in wereldcoördinaten
+function accessMesh(k) {
+  var sg = stationS(k), hw = roadHW(sg), P = [], N = [], C = [], I = [], part, i, t, s, dc, L, R, x, z, base;
+  var col = [0.30, 0.30, 0.32];
+  for (part = 0; part < 2; part++) {
+    for (i = 0; i <= 30; i++) {
+      t = i / 30;
+      if (part === 0) { s = sg - 45 + 30 * t; dc = hw + 1.7 + 2.3 * smooth(t); }
+      else            { s = sg + 15 + 30 * t; dc = hw + 1.7 + 2.3 * (1 - smooth(t)); }
+      pathAt(s);
+      var c = Math.cos(PA.th), sn = Math.sin(PA.th), y = yRoad(s) + 0.035;
+      L = [PA.x + c * (dc - 2.2), y, PA.z + sn * (dc - 2.2)];
+      R = [PA.x + c * (dc + 2.2), y, PA.z + sn * (dc + 2.2)];
+      P.push(L[0], L[1], L[2], R[0], R[1], R[2]);
+      N.push(0, 1, 0, 0, 1, 0);
+      C.push(col[0], col[1], col[2], col[0], col[1], col[2]);
+    }
+    base = part * 62;
+    for (i = 0; i < 30; i++) { var b0 = base + i * 2; I.push(b0, b0 + 1, b0 + 2, b0 + 1, b0 + 3, b0 + 2); }
+  }
+  return makeMesh({ pos: P, nor: N, col: C, idx: I });
+}
+var accessCache = {};
 function drawStations(u) {
   var k0 = Math.floor((car.s - 900) / STATION_STEP) - 1, k, sg, P, i;
   for (k = k0; k <= k0 + 3; k++) {
@@ -1441,6 +1542,11 @@ function drawStations(u) {
     if (!stationCache[k]) stationCache[k] = buildStation(k);
     P = stationCache[k];
     for (i = 0; i < P.length; i++) drawPart(u, P[i]);
+    if (!accessCache[k]) accessCache[k] = accessMesh(k);
+    gl.uniformMatrix4fv(u.uModel, false, IDENT);
+    gl.uniform1f(u.uUseTex, 0);
+    drawMesh(accessCache[k]);
+    gl.uniform1f(u.uUseTex, 1);
   }
 }
 // geeft het tankstation terug als de auto op het terrein staat
@@ -1451,6 +1557,29 @@ function stationAt(s, d) {
     if (Math.abs(s - sg) < 14 && d > roadHW(sg) + 0.2 && d < roadHW(sg) + 10) return k;
   }
   return null;
+}
+// botsing met de gebouwen en pompen van het tankstation (rechthoeken: s-midden, d-midden, halve breedtes)
+function stationHitAt(s, d) {
+  var k = Math.round((s - 900) / STATION_STEP), kk, sg, hw, i, b, bx;
+  for (kk = k - 1; kk <= k + 1; kk++) {
+    sg = stationS(kk); hw = roadHW(sg);
+    if (Math.abs(s - sg) > 14) continue;
+    bx = [
+      [sg, hw + 15.5, 4.5, 3.0],                      // winkel
+      [sg - 2.5, hw + 5, 0.5, 0.6],                   // pompen
+      [sg + 2.5, hw + 5, 0.5, 0.6],
+      [sg - 5.5, hw + 1.5, 0.2, 0.2],                 // luifelpalen
+      [sg + 5.5, hw + 1.5, 0.2, 0.2],
+      [sg - 5.5, hw + 8.5, 0.2, 0.2],
+      [sg + 5.5, hw + 8.5, 0.2, 0.2],
+      [sg + 12, hw + 1, 0.15, 0.15]                   // bordpaal
+    ];
+    for (i = 0; i < bx.length; i++) {
+      b = bx[i];
+      if (Math.abs(s - b[0]) < b[2] + 2.1 && Math.abs(d - b[1]) < b[3] + 0.9) return true;
+    }
+  }
+  return false;
 }
 // quiz-scherm
 var quizCss = document.createElement('style');
@@ -1636,15 +1765,46 @@ function drawArm(u, c, bs, sg) {
     ey: [f[0] * 0.18, 0, f[2] * 0.18],
     ez: [ez[0] / el * 0.18, ez[1] / el * 0.18, ez[2] / el * 0.18] });
 }
-// de trein: één blok per wagon
+// één wagon in lokale maten: x = lengte (0..WAG), y = hoogte (vanaf het spoor), z = breedte (0..3)
+var TRAIN_MESH = {};
+function wagonMesh(col, loco) {
+  var key = col.join(',') + (loco ? 'L' : 'W');
+  if (TRAIN_MESH[key]) return TRAIN_MESH[key];
+  var M = newM(), x, L = WAG, C = { front: col, back: col, side: col, top: col };
+  var DK = { front: DARK, back: DARK, side: DARK, top: DARK }, GL = { front: GLASS, back: GLASS, side: GLASS, top: GLASS };
+  var WL = { front: WHITE_LIGHT, back: WHITE_LIGHT, side: WHITE_LIGHT, top: WHITE_LIGHT };
+  addFrustum(M, L / 2, 0.60, 1.5, L / 2, 1.5, L / 2, 1.5, 2.70, 0, C);            // romp
+  addFrustum(M, L / 2, 3.30, 1.5, L / 2 - 0.2, 1.3, L / 2 - 0.2, 1.3, 0.08, 0, DK); // dakrand
+  addFrustum(M, L / 2, 0.00, 1.5, L / 2 - 1.2, 1.25, L / 2 - 1.2, 1.25, 0.45, 0, DK); // onderstel
+  if (!loco) {
+    for (x = 1.6; x < L - 1; x += 2.6) {                                           // ramen aan beide zijden
+      addFrustum(M, x, 2.0, 0.0, 0.7, 0.03, 0.7, 0.03, 0.9, 0, GL);
+      addFrustum(M, x, 2.0, 3.0, 0.7, 0.03, 0.7, 0.03, 0.9, 0, GL);
+    }
+  } else {
+    var ends = [0.05, L - 0.05];                                                    // cabine: voorruit en koplampen aan beide kanten
+    for (var e = 0; e < 2; e++) {
+      x = ends[e];
+      addFrustum(M, x, 2.1, 1.5, 0.04, 1.1, 0.04, 1.1, 1.0, 0, GL);
+      addFrustum(M, x, 1.5, 0.75, 0.05, 0.12, 0.05, 0.12, 0.25, 0, WL);
+      addFrustum(M, x, 1.5, 2.25, 0.05, 0.12, 0.05, 0.12, 0.25, 0, WL);
+    }
+  }
+  var bx = [2.6, L - 2.6];
+  for (var b = 0; b < 2; b++) for (var z = 0.5; z <= 2.6; z += 2.0)                // draaistellen
+    addFrustum(M, bx[b], 0.0, z, 0.5, 0.25, 0.5, 0.25, 0.3, 0, DK);
+  TRAIN_MESH[key] = makeMesh(M);
+  return TRAIN_MESH[key];
+}
+// de trein: één wagon per blok met ramen en draaistellen; de eerste wagon is de loc
 function drawTrain(u, c) {
   var tr = c.tr, i, lo, hi, o, a = axesAt(c.sc);
   for (i = 0; i < tr.N; i++) {
     if (tr.dir > 0) { hi = tr.x - i * PITCH; lo = hi - WAG; } else { lo = tr.x + i * PITCH; hi = lo + WAG; }
     if (hi < -300 || lo > 300) continue;
-    o = worldAt(c.sc - 1.5, lo, 0.8);
-    drawPart(u, { mesh: boxMeshFor(tr.cols[i]), o: o,
-      ex: [a.lat[0] * WAG, 0, a.lat[2] * WAG], ey: [0, 3.4, 0], ez: [a.fwd[0] * 3, 0, a.fwd[2] * 3] });
+    o = worldAt(c.sc - 1.5, lo, 0.2);
+    drawPart(u, { mesh: wagonMesh(tr.cols[i], i === 0), o: o,
+      ex: [a.lat[0], 0, a.lat[2]], ey: [0, 1, 0], ez: [a.fwd[0], 0, a.fwd[2]] });
   }
 }
 function drawCrossings(u) {
