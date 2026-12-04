@@ -132,13 +132,21 @@ var FOG_NEAR = 30, FOG_FAR = 430;
 var AHEAD = 470, BEHIND = 120;
 
 var ph = [0,0,0,0,0,0,0,0];
-var PX = [0], PZ = [0], PT = [0];   // punten van de weg: x, z, richting
+var OFF = 4000;                       // de weg loopt ook terug (index + OFF)
+var PX = [], PZ = [], PT = [];   // punten van de weg: x, z, richting
 
 function newWorldSeed() {
   seedN = Math.random() * 100;
   for (var i = 0; i < ph.length; i++) ph[i] = Math.random() * Math.PI * 2;
   PX.length = 0; PZ.length = 0; PT.length = 0;
-  PX.push(0); PZ.push(0); PT.push(0);
+  for (var q = 0; q <= OFF; q++) { PX.push(0); PZ.push(0); PT.push(0); }
+  // het stuk achter de start: exact omgekeerd berekend
+  for (var b = -1; b >= -OFF; b--) {
+    var kb = kappa(b * DS + DS * 0.5), thb = PT[b + 1 + OFF] - kb * DS, mb = thb + kb * DS * 0.5;
+    PT[b + OFF] = thb;
+    PX[b + OFF] = PX[b + 1 + OFF] - Math.sin(mb) * DS;
+    PZ[b + OFF] = PZ[b + 1 + OFF] + Math.cos(mb) * DS;
+  }
 }
 newWorldSeed();
 
@@ -155,24 +163,24 @@ function yRoad(s) {
   return ramp * (9 * Math.sin(s * 0.0069 + ph[4]) + 3.5 * Math.sin(s * 0.0157 + ph[5]) + 1.0 * Math.sin(s * 0.0523 + ph[6]));
 }
 function ensurePath(n) {
-  while (PX.length <= n) {
-    var i = PX.length - 1;
+  while (PX.length - OFF <= n) {
+    var i = PX.length - 1 - OFF;
     var k = kappa(i * DS + DS * 0.5);
-    var th = PT[i], mid = th + k * DS * 0.5;
-    PX.push(PX[i] + Math.sin(mid) * DS);
-    PZ.push(PZ[i] - Math.cos(mid) * DS);
+    var th = PT[i + OFF], mid = th + k * DS * 0.5;
+    PX.push(PX[i + OFF] + Math.sin(mid) * DS);
+    PZ.push(PZ[i + OFF] - Math.cos(mid) * DS);
     PT.push(th + k * DS);
   }
 }
 var PA = { x: 0, z: 0, th: 0 };
 function pathAt(s) {
-  if (s < 0) s = 0;
+  s = Math.max(s, -(OFF - 5) * DS);
   var f = s / DS, i = Math.floor(f);
   ensurePath(i + 2);
-  var t = f - i;
-  PA.x = PX[i] + (PX[i + 1] - PX[i]) * t;
-  PA.z = PZ[i] + (PZ[i + 1] - PZ[i]) * t;
-  PA.th = PT[i] + (PT[i + 1] - PT[i]) * t;
+  var j = i + OFF, t = f - i;
+  PA.x = PX[j] + (PX[j + 1] - PX[j]) * t;
+  PA.z = PZ[j] + (PZ[j + 1] - PZ[j]) * t;
+  PA.th = PT[j] + (PT[j + 1] - PT[j]) * t;
 }
 // terreinpunt op afstand s en zijwaartse afstand lat (positief = rechts)
 var G = { x: 0, y: 0, z: 0 };
@@ -434,7 +442,7 @@ function buildChunk(c) {
   var R = ROWS + 3, nr = ROWS + 1, a, j, r;
   var gp = new Float32Array(R * NC * 3), yc = new Float32Array(R);
   for (r = 0; r < R; r++) {
-    var i = Math.max(i0 - 1 + r, 0), s = i * DS;
+    var i = i0 - 1 + r, s = i * DS;
     yc[r] = yRoad(s);
     for (j = 0; j < NC; j++) {
       gnd(s, LAT[j]);
@@ -473,16 +481,16 @@ function buildChunk(c) {
   // weg
   var rp = [], rn = [], rc = [], ru = [], ridx = [];
   for (a = 0; a < nr; a++) {
-    var ii = i0 + a, th = PT[ii], cs = Math.cos(th), sn = Math.sin(th);
+    var ii = i0 + a, jj = ii + OFF, th = PT[jj], cs = Math.cos(th), sn = Math.sin(th);
     var y = yRoad(ii * DS) + 0.02;
-    var ib = Math.max(ii - 1, 0);
-    var wfx = PX[ii + 1] - PX[ib], wfz = PZ[ii + 1] - PZ[ib], wfy = yRoad((ii + 1) * DS) - yRoad(ib * DS);
+    var ib = ii - 1, jb = ib + OFF;
+    var wfx = PX[jj + 1] - PX[jb], wfz = PZ[jj + 1] - PZ[jb], wfy = yRoad((ii + 1) * DS) - yRoad(ib * DS);
     // normaal = rechts x vooruit
     var wnx = -sn * wfy, wny = sn * wfx - cs * wfz, wnz = cs * wfy;
     var wl = Math.sqrt(wnx * wnx + wny * wny + wnz * wnz) || 1;
     wnx /= wl; wny /= wl; wnz /= wl;
     for (var sd = -1; sd <= 1; sd += 2) {
-      rp.push(PX[ii] + cs * sd * ROAD_HW, y, PZ[ii] + sn * sd * ROAD_HW);
+      rp.push(PX[jj] + cs * sd * ROAD_HW, y, PZ[jj] + sn * sd * ROAD_HW);
       rn.push(wnx, wny, wnz);
       rc.push(1, 1, 1);
       ru.push(sd < 0 ? 0 : 1, ii * DS / 12);
@@ -723,7 +731,7 @@ function palette(tod) {
    5a. Toestand van de auto (op de weg: s = afstand, d = zijwaarts,
        phi = hoek t.o.v. de weg, v = snelheid in m/s)
    --------------------------------------------------------------- */
-var car = { s: 0, d: 2.1, phi: 0, v: 0, steer: 0, x: 0, y: 0, z: 0, psi: 0, pitch: 0, roll: 0, wheel: 0 };
+var car = { s: 0, d: 2.1, accM: 1, topM: 1, sdot: 0, phi: 0, v: 0, steer: 0, x: 0, y: 0, z: 0, psi: 0, pitch: 0, roll: 0, wheel: 0 };
 var CRUISE_V = 25;
 var tod = 0.2, todAuto = true, cruise = ('ontouchstart' in window), assist = ('ontouchstart' in window), muted = false;
 var camMode = 0, camYaw = 0, t = 0;
@@ -748,7 +756,7 @@ function resetWorld() {
   traffic.length = 0;
   clearChunks();
   newWorldSeed();
-  car.s = 0; car.d = 2.1; car.phi = 0;
+  car.s = 0; car.d = 2.1; car.phi = 0; car.flipT = undefined;
   placeCar();
   camYaw = car.psi;
 }
@@ -797,7 +805,10 @@ window.addEventListener('keydown', function (e) {
   keys[e.code] = true;
   if (PREVENT.indexOf(e.code) >= 0) e.preventDefault();
   initAudio();
+  if (e.code === 'Escape') { openMenu(); return; }
+  if (menuOpen) { if (e.code === 'Enter') startGame(); return; }
   switch (e.code) {
+    case 'KeyU': if (car.flipT === undefined && Math.abs(car.v) < 3) car.flipT = car.phi + Math.PI; break;
     case 'KeyC': cruise = !cruise; break;
     case 'KeyE': assist = !assist; break;
     case 'KeyT': tod = ((Math.floor(tod * 4 + 0.0001) + 1) % 4) / 4; break;
@@ -816,9 +827,10 @@ function setTouches(e) {
   for (var i = 0; i < e.touches.length; i++) { if (e.touches[i].clientX < window.innerWidth / 2) touchL = true; else touchR = true; }
 }
 ['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach(function (ev) {
-  window.addEventListener(ev, function (e) { setTouches(e); initAudio(); e.preventDefault(); }, { passive: false });
+  window.addEventListener(ev, function (e) { if (menuOpen) return; setTouches(e); initAudio(); e.preventDefault(); }, { passive: false });
 });
 window.addEventListener('mousedown', function (e) {
+  if (menuOpen) return;
   initAudio();
   if (e.clientX < window.innerWidth / 2) { mouseL = true; mouseR = false; } else { mouseR = true; mouseL = false; }
 });
@@ -836,10 +848,19 @@ function update(dt) {
   var hb = keys.Space;
   isBraking = !!(brk || hb);
 
+  // omdraaien (U): alleen als je bijna stilstaat, de auto draait dan 180 graden
+  if (car.flipT !== undefined) {
+    var fd = Math.atan2(Math.sin(car.flipT - car.phi), Math.cos(car.flipT - car.phi));
+    car.v = 0;
+    car.phi += fd * Math.min(1, dt * 3.5);
+    car.phi = Math.atan2(Math.sin(car.phi), Math.cos(car.phi));
+    if (Math.abs(fd) < 0.01) car.flipT = undefined;
+  }
+
   // snelheid (car.v is negatief als je achteruit rijdt)
   offRoad = Math.abs(car.d) > ROAD_HW + 0.3;
   var acc = 0, av = Math.abs(car.v);
-  if (thr) acc += 7.5 * (1 - Math.max(car.v, 0) / 50);
+  if (thr) acc += 7.5 * car.accM * (1 - Math.max(car.v, 0) / (50 * car.topM));
   else if (cruise && !isBraking) acc += clamp((CRUISE_V - car.v) * 1.1, -3.5, 4.5);
   if (brk) {
     if (car.v > 0.5) acc -= 13;                       // remmen
@@ -848,13 +869,13 @@ function update(dt) {
   if (hb) acc -= 20 * clamp(car.v / 0.5, -1, 1);    // handrem
   acc -= 0.0007 * car.v * av + 0.2 * clamp(car.v / 0.3, -1, 1);
   if (offRoad) acc -= (3 + (av > 12 ? (av - 12) * 0.9 : 0)) * clamp(car.v / 0.5, -1, 1);
-  car.v = clamp(car.v + acc * dt, -8, 50);
+  car.v = clamp(car.v + acc * dt, -8, 50 * car.topM);
 
   // sturen (bij achteruit draait het stuur de andere kant op)
   var dir = car.v < 0 ? -1 : 1;
   var sp = Math.abs(car.v);
   var wmax = Math.min(1.15, 8 / Math.max(sp, 1)) * Math.min(1, sp / 3.5);
-  var tgt = (right ? 1 : 0) - (left ? 1 : 0);
+  var tgt = car.flipT !== undefined ? 0 : (right ? 1 : 0) - (left ? 1 : 0);
   var kap = kappa(car.s);
   if (tgt === 0 && assist) {
     var wdes = kap * sp - 1.8 * car.phi - 0.05 * car.d;
@@ -867,16 +888,17 @@ function update(dt) {
   var prevS = car.s, prevD = car.d;
   var sd = car.v * Math.cos(car.phi) / Math.max(0.3, 1 - kap * car.d);
   car.s += sd * dt;
+  car.sdot = sd;
   car.d += car.v * Math.sin(car.phi) * dt;
   car.phi += (omega - kap * sd) * dt;
-  car.phi = clamp(car.phi, -1.3, 1.3);
+  car.phi = clamp(car.phi, -3.3, 3.3);
 
   // onzichtbare rand naast de berm
   var LIM = 9;
   if (Math.abs(car.d) > LIM) {
     var sg = car.d > 0 ? 1 : -1;
     car.d = sg * LIM;
-    if (car.phi * sg > 0) car.phi *= 0.7;
+    if (Math.cos(car.phi) > 0 && car.phi * sg > 0) car.phi *= 0.7;
     car.v *= Math.max(0, 1 - 1.5 * dt);
   }
 
@@ -895,14 +917,14 @@ function update(dt) {
   var rt = clamp(omega * car.v * 0.004, -0.06, 0.06);
   car.roll += (rt - car.roll) * Math.min(1, dt * 6);
 
-  if (todAuto) tod = (tod + dt / 260) % 1;
+  if (todAuto && DAY_OPT[SET.day].sec > 0) tod = (tod + dt / DAY_OPT[SET.day].sec) % 1;
   updateTraffic(dt);
   updateAudio();
 
   helpEl.style.opacity = helpVisible ? '0.95' : '0';
 
   // landschap bijhouden
-  var cMin = Math.max(0, Math.floor((car.s - BEHIND) / CH)), cMax = Math.floor((car.s + AHEAD) / CH);
+  var cMin = Math.floor((car.s - BEHIND) / CH), cMax = Math.floor((car.s + AHEAD) / CH);
   var built = 0, c;
   for (c = cMin; c <= cMax; c++) {
     if (!chunks[c] && built < 3) { chunks[c] = buildChunk(c); built++; }
@@ -921,28 +943,60 @@ function update(dt) {
        Rechts (+) rijden de voertuigen met je mee, links (-) komen ze tegemoet.
    --------------------------------------------------------------- */
 var VT = [
-  { len: 4.2, w: 1.8, vmin: 11, vmax: 21, acc: 2.5, dec: 5.0, p: 0.60 },   // auto
-  { len: 2.1, w: 0.8, vmin: 16, vmax: 29, acc: 4.0, dec: 6.0, p: 0.25 },   // motor
-  { len: 8.4, w: 2.5, vmin: 8,  vmax: 13, acc: 1.0, dec: 3.0, p: 0.15 }    // vrachtwagen
+  { shape: 0, len: 4.2, w: 1.8, vmin: 11, vmax: 21, acc: 2.5, dec: 5.0, p: 0.20 },  // sedan
+  { shape: 2, len: 3.4, w: 1.7, vmin: 12, vmax: 22, acc: 3.0, dec: 5.0, p: 0.15 },  // stadsauto
+  { shape: 1, len: 4.0, w: 1.9, vmin: 15, vmax: 28, acc: 3.5, dec: 6.0, p: 0.12 },  // sportwagen
+  { shape: 3, len: 5.4, w: 1.9, vmin: 10, vmax: 18, acc: 1.8, dec: 4.0, p: 0.08 },  // limousine
+  { shape: 4, len: 2.1, w: 0.8, vmin: 16, vmax: 29, acc: 4.0, dec: 6.0, p: 0.25 },  // motor
+  { shape: 5, len: 8.4, w: 2.5, vmin: 8,  vmax: 13, acc: 1.0, dec: 3.0, p: 0.12 },  // vrachtwagen
+  { shape: 6, len: 9.5, w: 2.5, vmin: 9,  vmax: 14, acc: 1.1, dec: 3.0, p: 0.08 }   // bus
 ];
 var CAR_COLS = [[0.20, 0.38, 0.85], [0.92, 0.92, 0.90], [0.95, 0.78, 0.15], [0.25, 0.60, 0.30], [0.55, 0.55, 0.60]];
 var RED_LIGHT = [1.0, 0.10, 0.08], WHITE_LIGHT = [1.0, 0.95, 0.80];
-function vehMesh(kind, col) {
-  var M = newM(), L, i;
-  if (kind === 0) {                                                 // auto
+// halve lengte van de vier autotypes (voor de lichten)
+var SHAPE_HL = [2.12, 2.05, 1.75, 2.75];
+// carrosserie per autotype: 0 sedan, 1 sportwagen, 2 stadsauto, 3 limousine
+function addCarBody(M, shape, col) {
+  var C = { front: col, back: col, side: col, top: col };
+  if (shape === 1) {                                                // sportwagen: laag, breed, spoiler
+    addFrustum(M, 0, 0.20, 0, 0.90, 2.00, 0.96, 2.05, 0.18, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+    addFrustum(M, 0, 0.34, 0, 0.94, 2.05, 0.90, 2.00, 0.20, 0, C);
+    addFrustum(M, 0, 0.50, 0.25, 0.72, 0.95, 0.60, 0.70, 0.22, 0, { front: GLASS, back: GLASS, side: GLASS, top: col });
+    addFrustum(M, 0, 0.72, 1.85, 0.86, 0.10, 0.86, 0.10, 0.05, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+    addFrustum(M, -0.55, 0.54, 1.85, 0.05, 0.12, 0.05, 0.12, 0.20, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+    addFrustum(M, 0.55, 0.54, 1.85, 0.05, 0.12, 0.05, 0.12, 0.20, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+  } else if (shape === 2) {                                         // stadsauto: kort en hoog
+    addFrustum(M, 0, 0.30, 0, 0.84, 1.75, 0.86, 1.75, 0.22, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+    addFrustum(M, 0, 0.50, 0, 0.90, 1.78, 0.88, 1.75, 0.40, 0, C);
+    addFrustum(M, 0, 0.88, -0.05, 0.84, 1.45, 0.78, 1.25, 0.46, 0, { front: GLASS, back: GLASS, side: GLASS, top: col });
+  } else if (shape === 3) {                                         // limousine: lang en chique
+    addFrustum(M, 0, 0.30, 0, 0.84, 2.70, 0.88, 2.70, 0.22, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+    addFrustum(M, 0, 0.50, 0, 0.92, 2.75, 0.90, 2.72, 0.42, 0, C);
+    addFrustum(M, 0, 0.92, 0.20, 0.78, 1.50, 0.72, 1.20, 0.36, 0, { front: GLASS, back: GLASS, side: GLASS, top: col });
+  } else {                                                          // sedan
     addFrustum(M, 0, 0.30, 0, 0.82, 2.05, 0.92, 2.15, 0.22, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
-    addFrustum(M, 0, 0.50, 0, 0.92, 2.12, 0.90, 2.10, 0.42, 0, { front: col, back: col, side: col, top: col });
+    addFrustum(M, 0, 0.50, 0, 0.92, 2.12, 0.90, 2.10, 0.42, 0, C);
     addFrustum(M, 0, 0.92, 0.35, 0.80, 1.15, 0.64, 0.70, 0.52, 0.25, { front: GLASS, back: GLASS, side: GLASS, top: col });
-    for (i = -1; i <= 1; i += 2) {
-      L = RED_LIGHT;  addFrustum(M, i * 0.62, 0.66, 2.12, 0.26, 0.04, 0.26, 0.04, 0.14, 0, { front: L, back: L, side: L, top: L });
-      L = WHITE_LIGHT; addFrustum(M, i * 0.62, 0.66, -2.12, 0.26, 0.04, 0.26, 0.04, 0.14, 0, { front: L, back: L, side: L, top: L });
+  }
+}
+// een voertuig: 0-3 personenauto's, 4 motor, 5 vrachtwagen, 6 bus
+function vehMesh(kind, col, lights) {
+  var M = newM(), L, i, hl;
+  if (kind <= 3) {
+    addCarBody(M, kind, col);
+    if (lights) {
+      hl = SHAPE_HL[kind];
+      for (i = -1; i <= 1; i += 2) {
+        L = RED_LIGHT;   addFrustum(M, i * 0.62, 0.66, hl, 0.26, 0.04, 0.26, 0.04, 0.14, 0, { front: L, back: L, side: L, top: L });
+        L = WHITE_LIGHT; addFrustum(M, i * 0.62, 0.66, -hl, 0.26, 0.04, 0.26, 0.04, 0.14, 0, { front: L, back: L, side: L, top: L });
+      }
     }
-  } else if (kind === 1) {                                          // motor
+  } else if (kind === 4) {                                          // motor
     addFrustum(M, 0, 0.00, -0.85, 0.08, 0.30, 0.08, 0.30, 0.62, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
     addFrustum(M, 0, 0.00, 0.85, 0.08, 0.30, 0.08, 0.30, 0.62, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
     addFrustum(M, 0, 0.40, 0.00, 0.16, 0.85, 0.16, 0.85, 0.25, 0, { front: col, back: col, side: col, top: col });
     addFrustum(M, 0, 0.70, 0.20, 0.18, 0.28, 0.18, 0.28, 0.42, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
-  } else {                                                          // vrachtwagen
+  } else if (kind === 5) {                                          // vrachtwagen
     addFrustum(M, 0, 0.55, 1.40, 1.15, 2.90, 1.15, 2.90, 2.20, 0, { front: col, back: col, side: col, top: col });
     addFrustum(M, 0, 0.55, -2.80, 1.10, 1.30, 1.10, 1.30, 1.60, 0, { front: col, back: col, side: col, top: col });
     addFrustum(M, 0, 1.00, -2.92, 0.95, 0.20, 0.95, 0.20, 0.60, 0, { front: GLASS, back: GLASS, side: GLASS, top: GLASS });
@@ -950,34 +1004,59 @@ function vehMesh(kind, col) {
       addFrustum(M, i * 0.98, 0.00, -2.6, 0.18, 0.45, 0.18, 0.45, 0.55, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
       addFrustum(M, i * 0.98, 0.00, 2.6, 0.18, 0.45, 0.18, 0.45, 0.55, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
     }
+  } else {                                                          // bus
+    addFrustum(M, 0, 0.50, 0, 1.25, 4.20, 1.25, 4.20, 2.30, 0, { front: col, back: col, side: col, top: col });
+    addFrustum(M, 0, 1.45, 0, 1.27, 3.20, 1.27, 3.20, 0.50, 0, { front: GLASS, back: GLASS, side: GLASS, top: GLASS });
+    L = RED_LIGHT;
+    addFrustum(M, -0.85, 0.80, 4.22, 0.22, 0.04, 0.22, 0.04, 0.16, 0, { front: L, back: L, side: L, top: L });
+    addFrustum(M, 0.85, 0.80, 4.22, 0.22, 0.04, 0.22, 0.04, 0.16, 0, { front: L, back: L, side: L, top: L });
   }
   return makeMesh(M);
 }
-var TMESH = [];
-for (var tq = 0; tq < CAR_COLS.length; tq++) TMESH.push(vehMesh(0, CAR_COLS[tq]));
-var MOTO_MESH = vehMesh(1, [0.80, 0.20, 0.10]);
-var TRUCK_MESH = vehMesh(2, [0.90, 0.90, 0.92]);
+// lichtblokjes op een vaste plek achter (of voor) de auto
+function lightsMesh(z, col) {
+  var M = newM(), i;
+  for (i = -1; i <= 1; i += 2) addFrustum(M, i * 0.62, 0.66, z, 0.26, 0.04, 0.26, 0.04, 0.14, 0, { front: col, back: col, side: col, top: col });
+  return makeMesh(M);
+}
+// verkeersmodellen worden gemaakt als ze nodig zijn en daarna hergebruikt
+var TMESHES = {};
+function getTMesh(shape, ci) {
+  var key = shape + '_' + ci;
+  if (!TMESHES[key]) TMESHES[key] = vehMesh(shape, CAR_COLS[ci], true);
+  return TMESHES[key];
+}
 
 var traffic = [];
 function spawnVeh() {
-  var r = Math.random(), k = r < VT[0].p ? 0 : (r < VT[0].p + VT[1].p ? 1 : 2);
+  var r = Math.random(), k = 0, acc0 = 0;
+  while (k < VT.length - 1 && (acc0 += VT[k].p) < r) k++;
   var t = VT[k], dir = Math.random() < 0.5 ? 1 : -1;
-  var s = car.s + 140 + Math.random() * 260, d = dir > 0 ? 2.1 : -2.1;
+  // verkeer in jouw richting komt soms van achteren en haalt je in
+  var s = (dir > 0 && Math.random() < 0.5) ? car.s - 80 - Math.random() * 120 : car.s + 140 + Math.random() * 260;
+  var d = dir > 0 ? 2.1 : -2.1;
   for (var i = 0; i < traffic.length; i++) {
     if (traffic[i].dir === dir && traffic[i].d === d && Math.abs(traffic[i].s - s) < 30) return;
   }
-  var mesh = k === 0 ? TMESH[Math.floor(Math.random() * TMESH.length)] : (k === 1 ? MOTO_MESH : TRUCK_MESH);
+  var mesh = getTMesh(t.shape, Math.floor(Math.random() * CAR_COLS.length));
   var v0 = t.vmin + Math.random() * (t.vmax - t.vmin);
-  traffic.push({ t: t, mesh: mesh, s: s, d: d, dir: dir, v: v0, vt: v0 });
+  // soms rijdt er een groepje achter elkaar
+  var n = Math.random() < 0.3 ? 3 : 1;
+  for (var q = 0; q < n; q++) {
+    var vq = v0 * (1 - 0.05 * q);
+    traffic.push({ t: t, mesh: mesh, s: s - dir * q * 16, d: d, dir: dir, v: vq, vt: vq });
+  }
 }
 function updateTraffic(dt) {
   var i, j, v, o, want, gap, bestGap, leadV, a;
   for (i = traffic.length - 1; i >= 0; i--) {
     if (Math.abs(traffic[i].s - car.s) > 420) traffic.splice(i, 1);
   }
-  if (traffic.length < 14 && Math.random() < dt * 0.8) spawnVeh();
+  var tcfg = TRAF_OPT[SET.traffic];
+  if (traffic.length < tcfg.max && Math.random() < dt * tcfg.rate) spawnVeh();
   for (i = 0; i < traffic.length; i++) {
     v = traffic[i];
+    if (Math.random() < dt * 0.05) v.vt = v.t.vmin + Math.random() * (v.t.vmax - v.t.vmin);
     want = v.vt; bestGap = 1e9; leadV = 0;
     // voorligger in dezelfde richting en rijstrook (ook jouw auto telt mee)
     for (j = 0; j < traffic.length; j++) {
@@ -987,7 +1066,7 @@ function updateTraffic(dt) {
       if (gap > 0 && gap < bestGap) { bestGap = gap; leadV = o.v; }
     }
     gap = (car.s - v.s) * v.dir - (v.t.len + 4.2) / 2;
-    if (Math.abs(car.d - v.d) < 1.6 && gap > 0 && gap < bestGap) { bestGap = gap; leadV = car.v * v.dir; }
+    if (Math.abs(car.d - v.d) < 1.6 && gap > 0 && gap < bestGap) { bestGap = gap; leadV = car.sdot * v.dir; }
     if (bestGap < 30) want = Math.min(want, Math.max(0, leadV) + (bestGap - 8) * 0.5);
     if (bestGap < 3) want = 0;
     a = clamp((want - v.v) * 0.8, -v.t.dec, v.t.acc);
@@ -1039,7 +1118,7 @@ function render() {
   var fov = (60 + 14 * clamp(car.v / 45, 0, 1)) * Math.PI / 180;
   var ex, ey, ez, tx, ty, tz;
   if (camMode === 0) {
-    camYaw += (car.psi - camYaw) * Math.min(1, 0.033 * 3.5);
+    camYaw += Math.atan2(Math.sin(car.psi - camYaw), Math.cos(car.psi - camYaw)) * Math.min(1, 0.033 * 3.5);
     var back = 8.5;
     ex = car.x - Math.sin(camYaw) * back; ez = car.z + Math.cos(camYaw) * back;
     ey = Math.max(car.y + 3.0, yRoad(Math.max(car.s - back, 0)) + 1.8);
@@ -1158,11 +1237,11 @@ function render() {
     var carBase = m4mul(m4T(car.x, car.y + bob, car.z), m4RY(-car.psi));
     var carM = m4mul(carBase, m4mul(m4RX(car.pitch), m4RZ(car.roll)));
     gl.uniformMatrix4fv(u.uModel, false, carM);
-    drawMesh(carBody);
+    drawMesh(playerBody);
     gl.uniform1f(u.uEmis, (isBraking || car.v < -0.3) ? 1.6 : 0.55);
-    drawMesh(carTail);
+    drawMesh(car.v < -0.3 ? playerRev : playerTail);
     gl.uniform1f(u.uEmis, 0.4 + 1.0 * headOn);
-    drawMesh(carHead);
+    drawMesh(playerHead);
     gl.uniform1f(u.uEmis, 0);
     var wx = [-0.9, 0.9, -0.9, 0.9], wz = [-1.35, -1.35, 1.35, 1.35];
     for (var w = 0; w < 4; w++) {
@@ -1215,11 +1294,13 @@ helpEl.innerHTML = ('ontouchstart' in window)
     '<b>C</b> cruise control<br>' +
     '<b>E</b> stuurhulp aan/uit<br>' +
     '<b>V</b> camera wisselen<br>' +
+    '<b>U</b> omdraaien (bijna stilstaan)<br>' +
     '<b>R</b> terug naar de rechterrijstrook<br>' +
     '<b>T</b> tijdstip wisselen<br>' +
     '<b>L</b> tijd vastzetten of laten lopen<br>' +
     '<b>N</b> nieuwe weg<br>' +
     '<b>M</b> geluid aan/uit<br>' +
+    '<b>Esc</b> menu: auto en instellingen<br>' +
     '<b>H</b> legenda verbergen';
 
 resize();
@@ -1230,14 +1311,132 @@ camYaw = car.psi;
   for (var c = 0; c <= cMax; c++) chunks[c] = buildChunk(c);
 })();
 
-for (var pq = 0; pq < 8; pq++) spawnVeh();
+/* ---------------------------------------------------------------
+   5f. Startmenu: autokeuze en instellingen
+   --------------------------------------------------------------- */
+var SET = { day: 1, style: 1, traffic: 2, car: 0 };
+var DAY_OPT = [{ n: 'Traag', sec: 900 }, { n: 'Normaal', sec: 260 }, { n: 'Snel', sec: 60 }, { n: 'Vast', sec: 0 }];
+var STYLE_OPT = [
+  { n: 'Ontspannen', acc: 0.8, top: 0.8, assist: true },
+  { n: 'Normaal', acc: 1, top: 1, assist: false },
+  { n: 'Sportief', acc: 1.3, top: 1.15, assist: false }
+];
+var TRAF_OPT = [
+  { n: 'Geen', max: 0, rate: 0 }, { n: 'Weinig', max: 6, rate: 0.3 },
+  { n: 'Veel', max: 14, rate: 0.8 }, { n: 'Heel veel', max: 24, rate: 1.6 }
+];
+var CARS = [
+  { n: 'Sedan', kind: 0, col: [0.78, 0.14, 0.17], acc: 1.0, top: 1.0, d: 'Gebalanceerd' },
+  { n: 'Sportwagen', kind: 1, col: [0.15, 0.35, 0.85], acc: 1.25, top: 1.12, d: 'Laag, snel optrekken' },
+  { n: 'Stadsauto', kind: 2, col: [0.95, 0.80, 0.15], acc: 0.85, top: 0.9, d: 'Kort en zuinig' },
+  { n: 'Limousine', kind: 3, col: [0.92, 0.92, 0.90], acc: 1.0, top: 1.05, d: 'Lang en rustig' }
+];
+var menuOpen = true, playerBody = null;
+// witte achterlichten, alleen bij achteruitrijden
+var carRev = (function () {
+  var M = newM(), c = [1.0, 1.0, 0.95];
+  addFrustum(M, -0.62, 0.66, 2.12, 0.26, 0.04, 0.26, 0.04, 0.14, 0, { front: c, back: c, side: c, top: c });
+  addFrustum(M, 0.62, 0.66, 2.12, 0.26, 0.04, 0.26, 0.04, 0.14, 0, { front: c, back: c, side: c, top: c });
+  return makeMesh(M);
+})();
+// carrosserie van de gekozen auto (zelfde vorm, andere kleur)
+function buildCarBodyCol(col) {
+  var M = newM();
+  addFrustum(M, 0, 0.30, 0, 0.82, 2.05, 0.92, 2.15, 0.22, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+  addFrustum(M, 0, 0.50, 0, 0.92, 2.12, 0.90, 2.10, 0.42, 0, { front: col, back: col, side: col, top: col });
+  addFrustum(M, 0, 0.92, 0.35, 0.80, 1.15, 0.64, 0.70, 0.52, 0.25, { front: GLASS, back: GLASS, side: GLASS, top: col });
+  addFrustum(M, 0, 0.36, -2.1, 0.88, 0.10, 0.88, 0.10, 0.20, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+  addFrustum(M, 0, 0.36, 2.1, 0.88, 0.10, 0.88, 0.10, 0.20, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+  return makeMesh(M);
+}
+function applySettings() {
+  var c = CARS[SET.car], st = STYLE_OPT[SET.style];
+  car.accM = c.acc * st.acc;
+  car.topM = c.top * st.top;
+  assist = st.assist;
+  if (TRAF_OPT[SET.traffic].max === 0) traffic.length = 0;
+}
+var playerTail = null, playerRev = null, playerHead = null;
+function selectCar(i) {
+  SET.car = i;
+  var c = CARS[i], hl = SHAPE_HL[c.kind];
+  if (playerBody) { deleteMesh(playerBody); deleteMesh(playerTail); deleteMesh(playerRev); deleteMesh(playerHead); }
+  playerBody = vehMesh(c.kind, c.col, false);
+  playerTail = lightsMesh(hl, RED_LIGHT);
+  playerRev = lightsMesh(hl, [1.0, 1.0, 0.95]);
+  playerHead = lightsMesh(-hl, WHITE_LIGHT);
+  applySettings();
+}
+var menuCss = document.createElement('style');
+menuCss.textContent =
+  '#menu{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(10,14,22,.6);z-index:10;padding:16px;box-sizing:border-box;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#fff}' +
+  '#menu .mp{background:rgba(20,26,36,.95);border-radius:14px;padding:20px 22px;width:100%;max-width:640px;max-height:100%;overflow:auto;box-sizing:border-box}' +
+  '#menu h1{margin:0 0 4px;font-size:26px}' +
+  '#menu h2{font-size:13px;font-weight:600;margin:18px 0 8px;opacity:.8;text-transform:uppercase;letter-spacing:.06em}' +
+  '#menu .cars{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}' +
+  '#menu .card{min-width:0;background:#2a3344;border:2px solid transparent;border-radius:10px;padding:10px;color:#fff;text-align:left;cursor:pointer;font:inherit}' +
+  '#menu .card.sel{border-color:#ffd166}' +
+  '#menu .sw{display:block;height:26px;border-radius:6px;margin-bottom:8px}' +
+  '#menu .card b,#menu .card small{display:block}' +
+  '#menu .card small{opacity:.7;font-size:12px;margin-top:2px}' +
+  '#menu .row{display:flex;justify-content:space-between;align-items:center;padding:6px 0;gap:12px}' +
+  '#menu button{font:inherit;color:#fff;background:#2a3344;border:1px solid #3d4a60;border-radius:8px;padding:8px 12px;cursor:pointer;min-width:150px}' +
+  '#menu .go{display:block;width:100%;margin-top:20px;padding:14px;font-size:18px;background:#e0523f;border-color:#e0523f}' +
+  '#menu .tip{font-size:12px;opacity:.6;margin:14px 0 0}';
+document.head.appendChild(menuCss);
+var menuEl = document.createElement('div');
+menuEl.id = 'menu';
+document.body.appendChild(menuEl);
+function menuRow(label, act, val) {
+  return '<div class="row"><span>' + label + '</span><button data-act="' + act + '">' + val + ' &rsaquo;</button></div>';
+}
+function refreshMenu() {
+  var h = '<div class="mp"><h1>Rustige Weg 3D</h1><h2>Kies je auto</h2><div class="cars">', i, c, css;
+  for (i = 0; i < CARS.length; i++) {
+    c = CARS[i];
+    css = 'rgb(' + Math.round(c.col[0] * 255) + ',' + Math.round(c.col[1] * 255) + ',' + Math.round(c.col[2] * 255) + ')';
+    h += '<button data-act="car:' + i + '" class="card' + (SET.car === i ? ' sel' : '') + '">' +
+         '<span class="sw" style="background:' + css + '"></span><b>' + c.n + '</b><small>' + c.d + '</small></button>';
+  }
+  h += '</div><h2>Instellingen</h2>';
+  h += menuRow('Hoe snel de dag voorbijgaat', 'day', DAY_OPT[SET.day].n);
+  h += menuRow('Rijstijl', 'style', STYLE_OPT[SET.style].n);
+  h += menuRow('Verkeer', 'traf', TRAF_OPT[SET.traffic].n);
+  h += '<button data-act="start" class="go">Start</button>';
+  h += '<p class="tip">Met Esc open je dit menu weer. Met U draai je om.</p></div>';
+  menuEl.innerHTML = h;
+}
+function openMenu() { menuOpen = true; menuEl.style.display = 'flex'; refreshMenu(); }
+function startGame() {
+  menuOpen = false;
+  menuEl.style.display = 'none';
+  keys = {};
+  touchL = touchR = mouseL = mouseR = false;
+  car.steer = 0;
+}
+menuEl.addEventListener('click', function (e) {
+  var el = e.target.closest ? e.target.closest('[data-act]') : null;
+  if (!el) return;
+  var a = el.getAttribute('data-act');
+  if (a === 'start') { startGame(); return; }
+  if (a.indexOf('car:') === 0) selectCar(parseInt(a.slice(4), 10));
+  else if (a === 'day') SET.day = (SET.day + 1) % DAY_OPT.length;
+  else if (a === 'style') SET.style = (SET.style + 1) % STYLE_OPT.length;
+  else if (a === 'traf') SET.traffic = (SET.traffic + 1) % TRAF_OPT.length;
+  applySettings();
+  refreshMenu();
+});
+selectCar(0);
+refreshMenu();
+
+for (var pq = 0; pq < 8; pq++) if (TRAF_OPT[SET.traffic].max > 0) spawnVeh();
 
 var last = performance.now();
 function frame(now) {
   var dt = clamp((now - last) / 1000, 0, 0.05);
   last = now;
   t += dt;
-  update(dt);
+  if (!menuOpen) update(dt);
   render();
   updateHud(dt);
   requestAnimationFrame(frame);
