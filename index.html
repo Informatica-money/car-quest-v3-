@@ -13,6 +13,8 @@
   #speed { font-size:38px; font-weight:600; letter-spacing:-1px; }
   #speed small { font-size:15px; font-weight:400; margin-left:4px; opacity:.85; }
   #sub { font-size:14px; opacity:.9; }
+  #fbar { width:180px; height:8px; border-radius:4px; background:rgba(255,255,255,.25); margin-top:8px; overflow:hidden; }
+  #ffill { display:block; height:100%; width:0; background:#8be28b; transition:width .3s; }
   #help { left:14px; bottom:14px; text-align:left; font-size:13px; line-height:1.6; opacity:.95; transition:opacity 1.2s;
     background:rgba(0,0,0,.45); padding:10px 14px; border-radius:10px; max-width:calc(100% - 28px); }
   #help b { font-weight:600; display:inline-block; min-width:118px; }
@@ -22,7 +24,7 @@
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="stats" class="hud"><div id="speed">0<small>km/h</small></div><div id="sub"></div></div>
+<div id="stats" class="hud"><div id="speed">0<small>km/h</small></div><div id="sub"></div><div id="fbar"><i id="ffill"></i></div></div>
 <div id="help" class="hud"></div>
 <div id="msg"></div>
 
@@ -125,7 +127,9 @@ function hash3(i, k, t) { var s = Math.sin(i * 12.9898 + k * 78.233 + t * 37.719
 var DS = 5;                 // meter tussen twee punten van de weg
 var ROWS = 12;              // rijen per stuk (chunk)
 var CH = DS * ROWS;         // lengte van een stuk: 60 m
-var ROAD_HW = 4.2;          // halve wegbreedte
+var ROAD_HW = 4.2;          // breedte van één rijstrook per kant
+// halve wegbreedte op afstand s: soms 1, soms 2 of 3 banen per kant
+function roadHW(s) { return ROAD_HW * (1 + 2 * smooth(1.4 * Math.sin(s * 0.0006 + ph[7]))); }          // halve wegbreedte
 var LAT = [-440,-300,-200,-130,-85,-55,-35,-22,-14,-9,-5.5,-4, 0, 4,5.5,9,14,22,35,55,85,130,200,300,440];
 var NC = LAT.length;
 var FOG_NEAR = 30, FOG_FAR = 430;
@@ -189,17 +193,18 @@ function gnd(s, lat) {
   var c = Math.cos(PA.th), sn = Math.sin(PA.th);
   var x = PA.x + c * lat, z = PA.z + sn * lat;
   var al = Math.abs(lat);
-  var y = yRoad(s) - 0.06 * (1 - smooth((al - 5.5) / 8));
-  var bl = smooth((al - 7) / 90);
+  var hw = roadHW(s);
+  var y = yRoad(s) - 0.06 * (1 - smooth((al - hw - 1.3) / 8));
+  var bl = smooth((al - hw - 2.8) / 90);
   if (bl > 0) y += bl * (45 * fbm(x * 0.003, z * 0.003) + 9 * fbm(x * 0.011 + 100, z * 0.011 + 50));
   G.x = x; G.y = y; G.z = z;
 }
 // hoogte van het oppervlak waar de auto op rijdt
 function surfaceY(s, d) {
-  var al = Math.abs(d), yr = yRoad(s) + 0.02;
-  if (al <= ROAD_HW) return yr;
+  var al = Math.abs(d), yr = yRoad(s) + 0.02, hw = roadHW(s);
+  if (al <= hw) return yr;
   gnd(s, d);
-  if (al < ROAD_HW + 0.6) { var t = (al - ROAD_HW) / 0.6; return yr + (G.y - yr) * t; }
+  if (al < hw + 0.6) { var t = (al - hw) / 0.6; return yr + (G.y - yr) * t; }
   return G.y;
 }
 
@@ -482,7 +487,7 @@ function buildChunk(c) {
   var rp = [], rn = [], rc = [], ru = [], ridx = [];
   for (a = 0; a < nr; a++) {
     var ii = i0 + a, jj = ii + OFF, th = PT[jj], cs = Math.cos(th), sn = Math.sin(th);
-    var y = yRoad(ii * DS) + 0.02;
+    var y = yRoad(ii * DS) + 0.02, hwS = roadHW(ii * DS);
     var ib = ii - 1, jb = ib + OFF;
     var wfx = PX[jj + 1] - PX[jb], wfz = PZ[jj + 1] - PZ[jb], wfy = yRoad((ii + 1) * DS) - yRoad(ib * DS);
     // normaal = rechts x vooruit
@@ -490,7 +495,7 @@ function buildChunk(c) {
     var wl = Math.sqrt(wnx * wnx + wny * wny + wnz * wnz) || 1;
     wnx /= wl; wny /= wl; wnz /= wl;
     for (var sd = -1; sd <= 1; sd += 2) {
-      rp.push(PX[jj] + cs * sd * ROAD_HW, y, PZ[jj] + sn * sd * ROAD_HW);
+      rp.push(PX[jj] + cs * sd * hwS, y, PZ[jj] + sn * sd * hwS);
       rn.push(wnx, wny, wnz);
       rc.push(1, 1, 1);
       ru.push(sd < 0 ? 0 : 1, ii * DS / 12);
@@ -508,7 +513,7 @@ function buildChunk(c) {
       var r1 = hash3(ti, k, 1), r2 = hash3(ti, k, 2), r3 = hash3(ti, k, 3), r4 = hash3(ti, k, 4);
       var r5 = hash3(ti, k, 5), r6 = hash3(ti, k, 6), r7 = hash3(ti, k, 7);
       var side = r1 < 0.5 ? -1 : 1;
-      var lat = side * (7 + Math.pow(r2, 1.7) * 150);
+      var lat = side * (roadHW((ti + r3) * DS) + 2.8 + Math.pow(r2, 1.7) * 150);
       gnd((ti + r3) * DS, lat);
       var dens = fbm(G.x * 0.006 + 31, G.z * 0.006) * 0.5 + 0.5;
       var pr = clamp((dens - 0.40) * 3.2, 0, 1) * 0.9 + 0.04;
@@ -731,7 +736,7 @@ function palette(tod) {
    5a. Toestand van de auto (op de weg: s = afstand, d = zijwaarts,
        phi = hoek t.o.v. de weg, v = snelheid in m/s)
    --------------------------------------------------------------- */
-var car = { s: 0, d: 2.1, accM: 1, topM: 1, sdot: 0, phi: 0, v: 0, steer: 0, x: 0, y: 0, z: 0, psi: 0, pitch: 0, roll: 0, wheel: 0 };
+var car = { s: 0, d: 2.1, accM: 1, topM: 1, sdot: 0, fuel: 22, phi: 0, v: 0, steer: 0, x: 0, y: 0, z: 0, psi: 0, pitch: 0, roll: 0, wheel: 0 };
 var CRUISE_V = 25;
 var tod = 0.2, todAuto = true, cruise = ('ontouchstart' in window), assist = ('ontouchstart' in window), muted = false;
 var camMode = 0, camYaw = 0, t = 0;
@@ -807,6 +812,7 @@ window.addEventListener('keydown', function (e) {
   initAudio();
   if (e.code === 'Escape') { openMenu(); return; }
   if (menuOpen) { if (e.code === 'Enter') startGame(); return; }
+  if (quizOpen) return;
   switch (e.code) {
     case 'KeyU': if (car.flipT === undefined && Math.abs(car.v) < 3) car.flipT = car.phi + Math.PI; break;
     case 'KeyC': cruise = !cruise; break;
@@ -827,10 +833,10 @@ function setTouches(e) {
   for (var i = 0; i < e.touches.length; i++) { if (e.touches[i].clientX < window.innerWidth / 2) touchL = true; else touchR = true; }
 }
 ['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach(function (ev) {
-  window.addEventListener(ev, function (e) { if (menuOpen) return; setTouches(e); initAudio(); e.preventDefault(); }, { passive: false });
+  window.addEventListener(ev, function (e) { if (menuOpen || quizOpen) return; setTouches(e); initAudio(); e.preventDefault(); }, { passive: false });
 });
 window.addEventListener('mousedown', function (e) {
-  if (menuOpen) return;
+  if (menuOpen || quizOpen) return;
   initAudio();
   if (e.clientX < window.innerWidth / 2) { mouseL = true; mouseR = false; } else { mouseR = true; mouseL = false; }
 });
@@ -858,9 +864,9 @@ function update(dt) {
   }
 
   // snelheid (car.v is negatief als je achteruit rijdt)
-  offRoad = Math.abs(car.d) > ROAD_HW + 0.3;
+  offRoad = Math.abs(car.d) > roadHW(car.s) + 0.3;
   var acc = 0, av = Math.abs(car.v);
-  if (thr) acc += 7.5 * car.accM * (1 - Math.max(car.v, 0) / (50 * car.topM));
+  if (thr && car.fuel > 0) acc += 7.5 * car.accM * (1 - Math.max(car.v, 0) / (50 * car.topM));
   else if (cruise && !isBraking) acc += clamp((CRUISE_V - car.v) * 1.1, -3.5, 4.5);
   if (brk) {
     if (car.v > 0.5) acc -= 13;                       // remmen
@@ -889,18 +895,22 @@ function update(dt) {
   var sd = car.v * Math.cos(car.phi) / Math.max(0.3, 1 - kap * car.d);
   car.s += sd * dt;
   car.sdot = sd;
+  car.fuel = Math.max(0, car.fuel - (0.004 + 0.00006 * car.v * car.v) * dt);
   car.d += car.v * Math.sin(car.phi) * dt;
   car.phi += (omega - kap * sd) * dt;
   car.phi = clamp(car.phi, -3.3, 3.3);
 
   // onzichtbare rand naast de berm
-  var LIM = 9;
+  var LIM = 14;
   if (Math.abs(car.d) > LIM) {
     var sg = car.d > 0 ? 1 : -1;
     car.d = sg * LIM;
     if (Math.cos(car.phi) > 0 && car.phi * sg > 0) car.phi *= 0.7;
     car.v *= Math.max(0, 1 - 1.5 * dt);
   }
+
+  // slagbomen: je kunt er niet doorheen rijden
+  if (barrierCross(prevS, car.s, car.d)) { car.s = prevS; car.v *= 0.2; }
 
   // botsing: als je nieuw tegen iets aan rijdt, blijf je staan
   if (!crashedAt(prevS, prevD) && crashedAt(car.s, car.d)) {
@@ -919,6 +929,8 @@ function update(dt) {
 
   if (todAuto && DAY_OPT[SET.day].sec > 0) tod = (tod + dt / DAY_OPT[SET.day].sec) % 1;
   updateTraffic(dt);
+  checkStation();
+  updateCrossings(dt);
   updateAudio();
 
   helpEl.style.opacity = helpVisible ? '0.95' : '0';
@@ -1077,6 +1089,7 @@ function updateTraffic(dt) {
 // botsing met bomen, rotsen en verkeer op positie (s, d)
 function crashedAt(s, d) {
   var k, i, o, ds, dd, ob;
+  if (trainHitAt(s, d)) return true;
   for (k in chunks) {
     ob = chunks[k].obs;
     for (i = 0; i < ob.length; i++) {
@@ -1230,6 +1243,8 @@ function render() {
   gl.uniform1f(u.uUseTex, 0);
 
   drawTraffic(u);
+  drawStations(u);
+  drawCrossings(u);
 
   // auto
   if (camMode === 0) {
@@ -1283,7 +1298,13 @@ function updateHud(dt) {
   hudT = 0;
   speedEl.innerHTML = Math.round(Math.abs(car.v) * 3.6) + '<small>km/h' + (car.v < -0.3 ? ' R' : '') + '</small>';
   subEl.textContent = (car.s / 1000).toFixed(1) + ' km  ·  ' + PHASES[Math.round(tod * 4) % 4] +
-    '  ·  cruise ' + (cruise ? 'aan' : 'uit') + '  ·  stuurhulp ' + (assist ? 'aan' : 'uit');
+    '  ·  cruise ' + (cruise ? 'aan' : 'uit') + '  ·  stuurhulp ' + (assist ? 'aan' : 'uit') +
+    '  ·  ' + (car.fuel <= 0 ? 'LEEG, rijd naar een tankstation' : 'benzine ' + car.fuel.toFixed(0) + ' L');
+  var ff = document.getElementById('ffill');
+  if (ff) {
+    ff.style.width = (clamp(car.fuel / FUEL_CAP, 0, 1) * 100).toFixed(0) + '%';
+    ff.style.background = car.fuel < 6 ? '#ff6b5b' : '#8be28b';
+  }
 }
 helpEl.innerHTML = ('ontouchstart' in window)
   ? '<b>Links / rechts</b> vinger op die helft: sturen'
@@ -1331,6 +1352,315 @@ var CARS = [
   { n: 'Stadsauto', kind: 2, col: [0.95, 0.80, 0.15], acc: 0.85, top: 0.9, d: 'Kort en zuinig' },
   { n: 'Limousine', kind: 3, col: [0.92, 0.92, 0.90], acc: 1.0, top: 1.05, d: 'Lang en rustig' }
 ];
+/* ---------------------------------------------------------------
+   5g. Benzine, tankstations en de educatieve quiz
+   --------------------------------------------------------------- */
+var FUEL_CAP = 40, STATION_STEP = 1700;
+var quizOpen = false, quizNow = null, quizBlock = false;
+var QUIZ = [
+  { q: 'Wat betekent een rood verkeerslicht?', a: ['Doorrijden mag altijd', 'Stoppen', 'Sneller rijden'], c: 1, u: 'Bij rood moet je stoppen voor de stopstreep.' },
+  { q: 'Wat moet je doen bij een overweg met dichte slagbomen?', a: ['Erdoorheen rijden als er geen trein te zien is', 'Stoppen voor de slagbomen', 'Claxonneren en doorrijden'], c: 1, u: 'Dichte slagbomen betekent stoppen. Een trein komt vaak sneller dan je denkt.' },
+  { q: 'Wat is de hoofdstad van Frankrijk?', a: ['Lyon', 'Parijs', 'Marseille'], c: 1, u: 'Parijs is de hoofdstad van Frankrijk.' },
+  { q: 'Wat is de maximumsnelheid binnen de bebouwde kom in Nederland?', a: ['30 km per uur', '50 km per uur', '70 km per uur'], c: 1, u: 'In de bebouwde kom geldt meestal 50 km per uur.' },
+  { q: 'Welke vorm heeft een stopbord?', a: ['Driehoek', 'Cirkel', 'Achthoek'], c: 2, u: 'Het stopbord is rood-wit en achthoekig.' },
+  { q: 'Waarom houd je afstand tot de auto voor je?', a: ['Omdat de remweg langer is dan je denkt', 'Omdat het mooier staat', 'Om benzine te sparen'], c: 0, u: 'Bij een hogere snelheid heb je een veel langere remweg nodig.' },
+  { q: 'Wat is de grootste oceaan ter wereld?', a: ['De Atlantische Oceaan', 'De Indische Oceaan', 'De Stille Oceaan'], c: 2, u: 'De Stille Oceaan is de grootste oceaan.' },
+  { q: 'Hoeveel planeten heeft ons zonnestelsel?', a: ['Acht', 'Negen', 'Tien'], c: 0, u: 'Sinds 2006 telt het zonnestelsel acht planeten. Pluto is geen planeet meer.' },
+  { q: 'Welk gas hebben mensen nodig om te leven?', a: ['Stikstof', 'Zuurstof', 'Koolstofdioxide'], c: 1, u: 'We ademen zuurstof in om onze cellen van energie te voorzien.' },
+  { q: 'Wat is de chemische formule van water?', a: ['CO2', 'H2O', 'O3'], c: 1, u: 'Water bestaat uit twee waterstofatomen en een zuurstofatoom.' },
+  { q: 'In welk jaar zette de mens voor het eerst voet op de maan?', a: ['1959', '1969', '1979'], c: 1, u: 'Neil Armstrong zette in 1969 de eerste voetstap op de maan.' },
+  { q: 'Wat is de hoofdstad van Duitsland?', a: ['Berlijn', 'München', 'Hamburg'], c: 0, u: 'Berlijn is de hoofdstad van Duitsland.' },
+  { q: 'Wat is 12 keer 8?', a: ['86', '96', '108'], c: 1, u: '12 keer 8 is 96.' },
+  { q: 'Waarvoor dienen de remlichten van een auto?', a: ['Om de weg te verlichten', 'Om anderen te laten zien dat je remt', 'Om de auto zwaarder te maken'], c: 1, u: 'Remlichten waarschuwen het verkeer achter je.' },
+  { q: 'Ongeveer hoe snel reist licht?', a: ['300 km per seconde', '300.000 km per seconde', '300 km per uur'], c: 1, u: 'Licht reist ongeveer 300.000 kilometer per seconde.' },
+  { q: 'Wat is de grootste planeet van ons zonnestelsel?', a: ['Mars', 'Saturnus', 'Jupiter'], c: 2, u: 'Jupiter is de grootste planeet van het zonnestelsel.' },
+  { q: 'Waar wordt benzine van gemaakt?', a: ['Van aardolie', 'Van suiker', 'Van zand'], c: 0, u: 'Benzine wordt gemaakt van ruwe aardolie.' },
+  { q: 'Wat is het scheikundige symbool van goud?', a: ['Go', 'Au', 'Gd'], c: 1, u: 'Au komt van het Latijnse woord aurum.' },
+  { q: 'Welk dier is het grootste landdier?', a: ['De giraffe', 'De Afrikaanse olifant', 'De neushoorn'], c: 1, u: 'De Afrikaanse olifant is het grootste landdier.' }
+];
+var boxMeshes = {}, stationCache = {};
+// eenvoudige kubus (één kleur) die je met een matrix kunt uitrekken
+function boxMeshFor(col) {
+  var key = col.join(',');
+  if (!boxMeshes[key]) {
+    var M = newM();
+    addFrustum(M, 0.5, 0, 0.5, 0.5, 0.5, 0.5, 0.5, 1, 0, { front: col, back: col, side: col, top: col });
+    boxMeshes[key] = makeMesh(M);
+  }
+  return boxMeshes[key];
+}
+// wereldpunt op (s,d), h boven het wegdek
+function worldAt(s, d, h) {
+  var y = surfaceY(s, d);
+  pathAt(s);
+  return [PA.x + Math.cos(PA.th) * d, y + h, PA.z + Math.sin(PA.th) * d];
+}
+// richtingen op afstand s: dwars op de weg (lat) en langs de weg (fwd)
+function axesAt(s) {
+  pathAt(s);
+  return { lat: [Math.cos(PA.th), 0, Math.sin(PA.th)], fwd: [Math.sin(PA.th), 0, -Math.cos(PA.th)] };
+}
+// blok met het midden op (s,d): ls langs de weg, ld dwars erop, lh hoog
+function blockPart(s, d, h, ls, ld, lh, col) {
+  var o = worldAt(s - ls / 2, d - ld / 2, h);
+  pathAt(s);
+  var c = Math.cos(PA.th), sn = Math.sin(PA.th);
+  return { mesh: boxMeshFor(col), o: o,
+    ex: [sn * ls, 0, -c * ls], ey: [0, lh, 0], ez: [c * ld, 0, sn * ld] };
+}
+function drawPart(u, p) {
+  var o = p.o, ex = p.ex, ey = p.ey, ez = p.ez;
+  gl.uniformMatrix4fv(u.uModel, false, new Float32Array([
+    ex[0], ex[1], ex[2], 0, ey[0], ey[1], ey[2], 0, ez[0], ez[1], ez[2], 0, o[0], o[1], o[2], 1]));
+  drawMesh(p.mesh);
+}
+// tankstations: elke ongeveer 1,7 km, aan de rechterkant van de weg
+function stationS(k) { return 900 + k * STATION_STEP + (hash3(k, 3, 9) - 0.5) * 500; }
+function buildStation(k) {
+  var sg = stationS(k), hw = roadHW(sg), P = [];
+  var grey = [0.62, 0.62, 0.64], dark = [0.25, 0.25, 0.28], white = [0.94, 0.94, 0.92];
+  P.push(blockPart(sg, hw + 5.2, 0.05, 30, 10.4, 0.10, grey));                 // terrein
+  P.push(blockPart(sg, hw + 5, 4.2, 12, 9, 0.4, white));                        // luifel
+  P.push(blockPart(sg - 5.5, hw + 1.5, 0, 0.5, 0.5, 4.2, dark));
+  P.push(blockPart(sg + 5.5, hw + 1.5, 0, 0.5, 0.5, 4.2, dark));
+  P.push(blockPart(sg - 5.5, hw + 8.5, 0, 0.5, 0.5, 4.2, dark));
+  P.push(blockPart(sg + 5.5, hw + 8.5, 0, 0.5, 0.5, 4.2, dark));
+  P.push(blockPart(sg - 2.5, hw + 5, 0, 1, 1.2, 1.6, [0.85, 0.15, 0.10]));    // pompen
+  P.push(blockPart(sg + 2.5, hw + 5, 0, 1, 1.2, 1.6, [0.20, 0.60, 0.25]));
+  P.push(blockPart(sg, hw + 15.5, 0, 9, 6, 4, [0.90, 0.84, 0.72]));           // winkel
+  P.push(blockPart(sg, hw + 15.5, 4, 9.6, 6.6, 0.4, [0.50, 0.20, 0.15]));
+  P.push(blockPart(sg + 12, hw + 1, 0, 0.2, 0.2, 4, dark));                    // bord
+  P.push(blockPart(sg + 12, hw + 1, 3.4, 2.0, 0.2, 1.0, [0.90, 0.20, 0.15]));
+  return P;
+}
+function drawStations(u) {
+  var k0 = Math.floor((car.s - 900) / STATION_STEP) - 1, k, sg, P, i;
+  for (k = k0; k <= k0 + 3; k++) {
+    sg = stationS(k);
+    if (Math.abs(sg - car.s) > 450) continue;
+    if (!stationCache[k]) stationCache[k] = buildStation(k);
+    P = stationCache[k];
+    for (i = 0; i < P.length; i++) drawPart(u, P[i]);
+  }
+}
+// geeft het tankstation terug als de auto op het terrein staat
+function stationAt(s, d) {
+  var k0 = Math.floor((s - 900) / STATION_STEP) - 1, k, sg;
+  for (k = k0; k <= k0 + 2; k++) {
+    sg = stationS(k);
+    if (Math.abs(s - sg) < 14 && d > roadHW(sg) + 0.2 && d < roadHW(sg) + 10) return k;
+  }
+  return null;
+}
+// quiz-scherm
+var quizCss = document.createElement('style');
+quizCss.textContent =
+  '#quiz{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(10,14,22,.5);z-index:11;padding:16px;box-sizing:border-box;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#fff}' +
+  '#quiz .qp{background:rgba(20,26,36,.96);border-radius:14px;padding:20px 22px;width:100%;max-width:560px;box-sizing:border-box;max-height:100%;overflow:auto}' +
+  '#quiz h2{font-size:13px;font-weight:600;opacity:.75;margin:0 0 8px;text-transform:uppercase;letter-spacing:.05em}' +
+  '#quiz .vraag{font-size:19px;margin:0 0 14px;line-height:1.4}' +
+  '#quiz button{display:block;width:100%;text-align:left;font:inherit;color:#fff;background:#2a3344;border:1px solid #3d4a60;border-radius:8px;padding:10px 12px;margin:6px 0;cursor:pointer}' +
+  '#quiz .stop{background:transparent;opacity:.7}' +
+  '#quiz .ok{color:#8be28b;font-size:17px}' +
+  '#quiz .no{color:#ff8a80;font-size:17px}';
+document.head.appendChild(quizCss);
+var quizEl = document.createElement('div');
+quizEl.id = 'quiz';
+quizEl.style.display = 'none';
+document.body.appendChild(quizEl);
+function quizRender(mode, extra) {
+  var h = '<div class="qp"><h2>Tankstation · benzine ' + car.fuel.toFixed(0) + ' van ' + FUEL_CAP + ' liter</h2>', i;
+  if (mode === 'vraag') {
+    h += '<p class="vraag">' + quizNow.q + '</p>';
+    for (i = 0; i < quizNow.a.length; i++) h += '<button data-q="' + i + '">' + quizNow.a[i] + '</button>';
+    h += '<button data-q="stop" class="stop">Stop met tanken</button>';
+  } else if (mode === 'uitslag') {
+    h += '<p class="' + (extra.ok ? 'ok' : 'no') + '">' + extra.tekst + '</p><p>' + quizNow.u + '</p>';
+    h += '<button data-q="verder">Volgende vraag</button>';
+  } else {
+    h += '<p class="vraag">' + extra + '</p><button data-q="klaar">Verder rijden</button>';
+  }
+  quizEl.innerHTML = h + '</div>';
+}
+function quizNext() { quizNow = QUIZ[Math.floor(Math.random() * QUIZ.length)]; quizRender('vraag'); }
+function quizStart() {
+  quizOpen = true;
+  quizEl.style.display = 'flex';
+  keys = {};
+  touchL = touchR = mouseL = mouseR = false;
+  quizNext();
+}
+function quizClose() { quizOpen = false; quizEl.style.display = 'none'; quizBlock = true; }
+quizEl.addEventListener('click', function (e) {
+  var el = e.target.closest ? e.target.closest('[data-q]') : null;
+  if (!el) return;
+  var a = el.getAttribute('data-q');
+  if (a === 'stop' || a === 'klaar') { quizClose(); return; }
+  if (a === 'verder') {
+    if (car.fuel >= FUEL_CAP) quizRender('vol', 'Je tank is vol. Veel plezier op de weg!');
+    else quizNext();
+    return;
+  }
+  if (parseInt(a, 10) === quizNow.c) {
+    car.fuel = Math.min(FUEL_CAP, car.fuel + 8);
+    quizRender('uitslag', { ok: true, tekst: 'Goed! Je krijgt 8 liter benzine.' });
+  } else {
+    quizRender('uitslag', { ok: false, tekst: 'Helaas. Het juiste antwoord was: ' + quizNow.a[quizNow.c] + '.' });
+  }
+});
+// start de quiz zodra je stilstaat op het tankstation
+function checkStation() {
+  if (stationAt(car.s, car.d) === null) { quizBlock = false; return; }
+  if (!quizBlock && !quizOpen && car.v < 2 && car.fuel < FUEL_CAP) quizStart();
+}
+
+/* ---------------------------------------------------------------
+   5h. Spoorwegovergangen, slagbomen en treinen.
+       Een trein rijdt dwars over de weg; zijn positie x is dezelfde
+       als de zijwaartse positie d, dus botsingen zijn eenvoudig te berekenen.
+   --------------------------------------------------------------- */
+var CROSS_STEP = 2300, LOCO_COL = [0.15, 0.35, 0.20], WAG = 17, GAP = 0.8, PITCH = WAG + GAP;
+var crossings = {};
+function crossingS(k) { return 1500 + k * CROSS_STEP + (hash3(k, 5, 9) - 0.5) * 600; }
+function crossingOf(k) {
+  if (!crossings[k]) crossings[k] = { k: k, sc: crossingS(k), st: 'idle', ang: 0, tr: null, cool: 0, track: null, poles: null };
+  return crossings[k];
+}
+// overgangen binnen 500 m van de auto
+function crossingsNear(s) {
+  var out = [], k0 = Math.floor((s - 1500) / CROSS_STEP) - 1, k, c;
+  for (k = k0; k <= k0 + 3; k++) {
+    c = crossingOf(k);
+    if (Math.abs(c.sc - s) < 500) out.push(c);
+  }
+  return out;
+}
+function makeTrain() {
+  var long = Math.random() < 0.1, N = long ? 60 : 5 + Math.floor(Math.random() * 5);
+  var dir = Math.random() < 0.5 ? 1 : -1, tr = { x: dir > 0 ? -150 : 150, dir: dir, N: N, v: long ? 20 : 24, cols: [] }, i;
+  for (i = 0; i < N; i++) tr.cols.push(i === 0 ? LOCO_COL : CAR_COLS[Math.floor(Math.random() * CAR_COLS.length)]);
+  return tr;
+}
+// van welke d-waarde tot welke d-waarde de trein staat
+function trainSpan(tr) {
+  var len = (tr.N - 1) * PITCH + WAG;
+  return tr.dir > 0 ? [tr.x - len, tr.x] : [tr.x, tr.x + len];
+}
+function trainGone(tr) {
+  var sp = trainSpan(tr);
+  return tr.dir > 0 ? sp[0] > 150 : sp[1] < -150;
+}
+function updateCrossings(dt) {
+  crossingsNear(car.s);
+  var key, c;
+  for (key in crossings) {
+    c = crossings[key];
+    if (c.cool > 0) c.cool -= dt;
+    if (c.st === 'idle' && c.cool <= 0 && car.s < c.sc - 40 && car.s > c.sc - 260 && Math.random() < dt * 0.25) {
+      c.st = 'closing'; c.tr = makeTrain();
+    }
+    if (c.st === 'closing') {
+      c.ang = Math.min(1, c.ang + dt / 2.5);
+      if (c.ang >= 1) c.st = 'pass';
+    } else if (c.st === 'pass') {
+      c.tr.x += c.tr.dir * c.tr.v * dt;
+      if (trainGone(c.tr)) { c.st = 'opening'; c.tr = null; }
+    } else if (c.st === 'opening') {
+      c.ang = Math.max(0, c.ang - dt / 2.5);
+      if (c.ang <= 0) { c.st = 'idle'; c.cool = 15; }
+    }
+  }
+}
+// slagboom is omlaag: je kunt er niet doorheen (ook niet aan de zijkant van de weg)
+function barrierCross(s0, s1, d) {
+  var cs = crossingsNear(s1), i, c, j, bs;
+  for (i = 0; i < cs.length; i++) {
+    c = cs[i];
+    if (c.ang < 0.8) continue;
+    for (j = -1; j <= 1; j += 2) {
+      bs = c.sc + j * 7;
+      if (((s0 - bs) > 0) !== ((s1 - bs) > 0) && Math.abs(d) < roadHW(c.sc) + 12) return true;
+    }
+  }
+  return false;
+}
+// trein blokkeert de weg
+function trainHitAt(s, d) {
+  var cs = crossingsNear(s), i, c, sp;
+  for (i = 0; i < cs.length; i++) {
+    c = cs[i];
+    if (!c.tr || Math.abs(s - c.sc) > 2.6) continue;
+    sp = trainSpan(c.tr);
+    if (d > sp[0] - 1 && d < sp[1] + 1) return true;
+  }
+  return false;
+}
+// spoor, als één lint over de weg
+function buildTrack(c) {
+  var P = [], N = [], C = [], I = [], i, q, base, d, A, B, b0, sa, sb, col;
+  var strips = [[-1.4, 1.4, [0.50, 0.46, 0.40]], [-0.8, -0.62, [0.30, 0.26, 0.24]], [0.62, 0.8, [0.30, 0.26, 0.24]]];
+  for (q = 0; q < strips.length; q++) {
+    sa = c.sc + strips[q][0]; sb = c.sc + strips[q][1]; col = strips[q][2];
+    base = P.length / 3;
+    for (i = 0; i <= 100; i++) {
+      d = -150 + i * 3;
+      A = worldAt(sa, d, 0.12); B = worldAt(sb, d, 0.12);
+      P.push(A[0], A[1], A[2], B[0], B[1], B[2]);
+      N.push(0, 1, 0, 0, 1, 0);
+      C.push(col[0], col[1], col[2], col[0], col[1], col[2]);
+    }
+    for (i = 0; i < 100; i++) { b0 = base + i * 2; I.push(b0, b0 + 1, b0 + 2, b0 + 1, b0 + 3, b0 + 2); }
+  }
+  return makeMesh({ pos: P, nor: N, col: C, idx: I });
+}
+// vaste paaltjes van de slagbomen
+function crossingPoles(c) {
+  var hw = roadHW(c.sc), P = [], j, sg, s;
+  for (j = -1; j <= 1; j += 2) {
+    s = c.sc + j * 7;
+    for (sg = -1; sg <= 1; sg += 2) P.push(blockPart(s, sg * (hw + 1.6), 0, 0.3, 0.3, 1.05, [0.85, 0.12, 0.10]));
+  }
+  return P;
+}
+// de slagboom zelf: ang 0 = omhoog, 1 = plat over de weg
+function drawArm(u, c, bs, sg) {
+  var hw = roadHW(c.sc), dp = sg * (hw + 1.6), ang = c.ang;
+  var o = worldAt(bs, dp, 1.05), a = axesAt(bs), t = -sg, f = a.fwd;
+  var dv = [a.lat[0] * t * ang, 1 - ang, a.lat[2] * t * ang];
+  var l = Math.hypot(dv[0], dv[1], dv[2]) || 1;
+  dv = [dv[0] / l, dv[1] / l, dv[2] / l];
+  var ez = [dv[1] * f[2] - dv[2] * f[1], dv[2] * f[0] - dv[0] * f[2], dv[0] * f[1] - dv[1] * f[0]];
+  var el = Math.hypot(ez[0], ez[1], ez[2]) || 1, ln = hw + 1.2;
+  drawPart(u, { mesh: boxMeshFor([0.95, 0.95, 0.92]), o: o,
+    ex: [dv[0] * ln, dv[1] * ln, dv[2] * ln],
+    ey: [f[0] * 0.18, 0, f[2] * 0.18],
+    ez: [ez[0] / el * 0.18, ez[1] / el * 0.18, ez[2] / el * 0.18] });
+}
+// de trein: één blok per wagon
+function drawTrain(u, c) {
+  var tr = c.tr, i, lo, hi, o, a = axesAt(c.sc);
+  for (i = 0; i < tr.N; i++) {
+    if (tr.dir > 0) { hi = tr.x - i * PITCH; lo = hi - WAG; } else { lo = tr.x + i * PITCH; hi = lo + WAG; }
+    if (hi < -300 || lo > 300) continue;
+    o = worldAt(c.sc - 1.5, lo, 0.8);
+    drawPart(u, { mesh: boxMeshFor(tr.cols[i]), o: o,
+      ex: [a.lat[0] * WAG, 0, a.lat[2] * WAG], ey: [0, 3.4, 0], ez: [a.fwd[0] * 3, 0, a.fwd[2] * 3] });
+  }
+}
+function drawCrossings(u) {
+  var key, c, j, sg;
+  for (key in crossings) {
+    c = crossings[key];
+    if (Math.abs(c.sc - car.s) > 450) continue;
+    if (!c.track) { c.track = buildTrack(c); c.poles = crossingPoles(c); }
+    gl.uniformMatrix4fv(u.uModel, false, IDENT);
+    drawMesh(c.track);
+    for (j = 0; j < c.poles.length; j++) drawPart(u, c.poles[j]);
+    for (j = -1; j <= 1; j += 2) for (sg = -1; sg <= 1; sg += 2) drawArm(u, c, c.sc + j * 7, sg);
+    if (c.tr) drawTrain(u, c);
+  }
+}
+
 var menuOpen = true, playerBody = null;
 // witte achterlichten, alleen bij achteruitrijden
 var carRev = (function () {
@@ -1436,7 +1766,7 @@ function frame(now) {
   var dt = clamp((now - last) / 1000, 0, 0.05);
   last = now;
   t += dt;
-  if (!menuOpen) update(dt);
+  if (!menuOpen && !quizOpen) update(dt);
   render();
   updateHud(dt);
   requestAnimationFrame(frame);
