@@ -15,16 +15,16 @@
   #sub { font-size:14px; opacity:.9; }
   #fbar { width:180px; height:8px; border-radius:4px; background:rgba(255,255,255,.25); margin-top:8px; overflow:hidden; }
   #ffill { display:block; height:100%; width:0; background:#8be28b; transition:width .3s; }
-  #help { left:14px; bottom:14px; text-align:left; font-size:13px; line-height:1.6; opacity:.95; transition:opacity 1.2s;
-    background:rgba(0,0,0,.45); padding:10px 14px; border-radius:10px; max-width:calc(100% - 28px); }
-  #help b { font-weight:600; display:inline-block; min-width:118px; }
+  #help { left:14px; bottom:14px; text-align:left; font-size:11px; line-height:1.4; opacity:.95; transition:opacity 1.2s;
+    background:rgba(0,0,0,.45); padding:6px 9px; border-radius:8px; max-width:calc(100% - 28px); }
+  #help b { font-weight:600; display:inline-block; min-width:84px; }
   #msg { display:none; position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); color:#fff; background:rgba(0,0,0,.75);
     padding:18px 22px; border-radius:10px; max-width:80%; font-size:15px; line-height:1.5; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="stats" class="hud"><div id="speed">0<small>km/h</small></div><div id="sub"></div><div id="fbar"><i id="ffill"></i></div></div>
+<div id="stats" class="hud"><div id="speed">0<small>km/h</small></div><div id="sub"></div><svg id="gauge" viewBox="0 0 90 58" width="112" height="72" style="display:block;margin-top:6px"><path d="M10 50 A35 35 0 0 1 80 50" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="6" stroke-linecap="round"/><path id="gfill" d="M10 50 A35 35 0 0 1 80 50" fill="none" stroke="#8be28b" stroke-width="6" pathLength="100" stroke-dasharray="0 100"/><text x="45" y="38" text-anchor="middle" fill="#fff" font-size="9" font-family="system-ui,sans-serif">BENZINE</text><line id="needle" x1="45" y1="50" x2="45" y2="19" stroke="#fff" stroke-width="2.5" stroke-linecap="round" transform="rotate(-90 45 50)"/><circle cx="45" cy="50" r="3.5" fill="#fff"/></svg></div>
 <div id="help" class="hud"></div>
 <div id="msg"></div>
 
@@ -229,7 +229,7 @@ function gnd(s, lat) {
   var y = yRoad(s) - 0.06 * (1 - smooth((al - hw - 1.3) / 8));
   var bl = smooth((al - hw - 2.8) / 90);
   if (bl > 0) y += bl * bioVal(s, BIO_HILL) * (45 * fbm(x * 0.003, z * 0.003) + 9 * fbm(x * 0.011 + 100, z * 0.011 + 50));
-  var wf = stationFlat(s, lat, hw);                  // bij het tankstation vlak terrein dat aansluit op de weg
+  var wf = Math.max(stationFlat(s, lat, hw), sideFlat(s, lat, hw));                  // bij het tankstation vlak terrein dat aansluit op de weg
   if (wf > 0) y += (yRoad(s) - 0.02 - y) * wf;
   G.x = x; G.y = y; G.z = z;
 }
@@ -568,7 +568,7 @@ function buildChunk(c) {
       var side = r1 < 0.5 ? -1 : 1;
       var sT = (ti + r3) * DS;
       var lat = side * (roadHW(sT) + 2.8 + Math.pow(r2, 1.7) * 150);
-      if (lat > 0 && stationBlock(sT, lat)) continue;
+      if (lat > 0 && (stationBlock(sT, lat) || villageBlock(sT, lat))) continue;
       gnd(sT, lat);
       var dens = fbm(G.x * 0.006 + 31, G.z * 0.006) * 0.5 + 0.5;
       var pr = clamp((dens - 0.40) * 3.2, 0, 1) * 0.9 + 0.04;
@@ -818,7 +818,7 @@ function palette(tod) {
    5a. Toestand van de auto (op de weg: s = afstand, d = zijwaarts,
        phi = hoek t.o.v. de weg, v = snelheid in m/s)
    --------------------------------------------------------------- */
-var car = { s: 0, d: 2.1, accM: 1, topM: 1, sdot: 0, fuel: 22, phi: 0, v: 0, steer: 0, x: 0, y: 0, z: 0, psi: 0, pitch: 0, roll: 0, wheel: 0 };
+var car = { brk: 1, s: 0, d: 2.1, accM: 1, topM: 1, sdot: 0, fuel: 22, phi: 0, v: 0, steer: 0, x: 0, y: 0, z: 0, psi: 0, pitch: 0, roll: 0, wheel: 0 };
 var CRUISE_V = 25;
 var tod = 0.2, todAuto = true, cruise = ('ontouchstart' in window), assist = ('ontouchstart' in window), muted = false;
 var camMode = 0, camYaw = 0, t = 0;
@@ -840,6 +840,7 @@ function placeCar() {
   car.y = surfaceY(car.s, car.d);
 }
 function resetWorld() {
+  ev.flat = false; ev.timer = 60;
   traffic.length = 0;
   clearChunks();
   newWorldSeed();
@@ -868,7 +869,9 @@ function initAudio() {
     var bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 500; bp.Q.value = 0.6;
     var wg = ac.createGain(); wg.gain.value = 0;
     src.connect(bp); bp.connect(wg); wg.connect(ac.destination); src.start();
-    audio = { ac: ac, osc: osc, filt: filt, gain: gain, wg: wg, bp: bp };
+    var ho = ac.createOscillator(); ho.type = 'square'; ho.frequency.value = 0;
+    var hg = ac.createGain(); hg.gain.value = 0; ho.connect(hg); hg.connect(ac.destination); ho.start();
+    audio = { ac: ac, osc: osc, filt: filt, gain: gain, wg: wg, bp: bp, horn: { o: ho, g: hg } };
     if (ac.state === 'suspended') ac.resume();
   } catch (e) { audio = null; }
 }
@@ -881,6 +884,9 @@ function updateAudio() {
     audio.gain.gain.setTargetAtTime(muted ? 0 : 0.016 + 0.035 * sp, now, 0.1);
     audio.bp.frequency.setTargetAtTime(350 + sp * 900, now, 0.1);
     audio.wg.gain.setTargetAtTime(muted ? 0 : 0.06 * sp * sp, now, 0.15);
+    var hon = !!keys.KeyH && !muted;
+    audio.horn.o.frequency.setTargetAtTime(hon ? 415 : 0, now, 0.01);
+    audio.horn.g.gain.setTargetAtTime(hon ? 0.07 : 0, now, 0.02);
   } catch (e) { /* negeren */ }
 }
 
@@ -903,9 +909,10 @@ window.addEventListener('keydown', function (e) {
     case 'KeyL': todAuto = !todAuto; break;
     case 'KeyN': resetWorld(); break;
     case 'KeyM': muted = !muted; break;
-    case 'KeyV': camMode = (camMode + 1) % 2; break;
+    case 'KeyV': camMode = (camMode + 1) % 3; break;
     case 'KeyR': car.d = 2.1; car.phi = 0; car.v = Math.max(car.v, 0); break;
-    case 'KeyH': helpVisible = !helpVisible; helpTimer = 0; break;
+    case 'KeyI': helpVisible = !helpVisible; helpTimer = 0; break;
+    case 'KeyB': camMode = camMode === 2 ? 0 : 2; break;
   }
 });
 window.addEventListener('keyup', function (e) { keys[e.code] = false; });
@@ -935,6 +942,14 @@ function update(dt) {
   var brk = keys.ArrowDown || keys.KeyS;
   var hb = keys.Space;
   isBraking = !!(brk || hb);
+  // lekke band: af en toe, je moet stoppen om hem te repareren
+  if (!ev.flat) { ev.timer -= dt; if (ev.timer <= 0 && car.v > 8 && !quizOpen) { ev.flat = true; ev.side = Math.random() < 0.5 ? -1 : 1; ev.wait = 0; } }
+  else {
+    if (car.v > 8.3) car.v = 8.3;                                                 // je rijdt nog maar 30 km/u
+    car.phi += 0.07 * ev.side * dt * clamp(Math.abs(car.v) / 8, 0, 1);            // de auto trekt opzij
+    ev.wait -= dt;
+    if (car.v < 3 && !quizOpen && ev.wait <= 0) quizStartRepair();
+  }
 
   // omdraaien (U): alleen als je bijna stilstaat, de auto draait dan 180 graden
   if (car.flipT !== undefined) {
@@ -951,18 +966,19 @@ function update(dt) {
   if (thr && car.fuel > 0) acc += 7.5 * car.accM * (1 - Math.max(car.v, 0) / (50 * car.topM));
   else if (cruise && !isBraking) acc += clamp((CRUISE_V - car.v) * 1.1, -3.5, 4.5);
   if (brk) {
-    if (car.v > 0.5) acc -= 13;                       // remmen
+    if (car.v > 0.5) acc -= 13 * car.brk;                       // remmen
     else acc -= 3.5 * (1 + car.v / 8);                // achteruit rijden
   }
   if (hb) acc -= 20 * clamp(car.v / 0.5, -1, 1);    // handrem
   acc -= 0.0007 * car.v * av + 0.2 * clamp(car.v / 0.3, -1, 1);
+  acc -= 9.8 * 0.7 * (yRoad(car.s + 2) - yRoad(car.s - 2)) / 4;   // heuvels: omhoog remt, omlaag versnelt
   if (offRoad) acc -= (3 + (av > 12 ? (av - 12) * 0.9 : 0)) * clamp(car.v / 0.5, -1, 1);
   car.v = clamp(car.v + acc * dt, -8, 50 * car.topM);
 
   // sturen (bij achteruit draait het stuur de andere kant op)
   var dir = car.v < 0 ? -1 : 1;
   var sp = Math.abs(car.v);
-  var wmax = Math.min(1.15, 8 / Math.max(sp, 1)) * Math.min(1, sp / 3.5);
+  var wmax = Math.min(1.15, Math.max(0.55, 26 / Math.max(sp, 1))) * Math.min(1, sp / 3.5);
   var tgt = car.flipT !== undefined ? 0 : (right ? 1 : 0) - (left ? 1 : 0);
   var kap = kappa(car.s);
   if (tgt === 0 && assist) {
@@ -977,7 +993,7 @@ function update(dt) {
   var sd = car.v * Math.cos(car.phi) / Math.max(0.3, 1 - kap * car.d);
   car.s += sd * dt;
   car.sdot = sd;
-  car.fuel = Math.max(0, car.fuel - (0.004 + 0.00006 * car.v * car.v) * dt);
+  if (car.v > 0 && !(cruise && assist)) car.fuel = Math.max(0, car.fuel - (0.004 + 0.00006 * car.v * car.v) * dt);
   car.d += car.v * Math.sin(car.phi) * dt;
   car.phi += (omega - kap * sd) * dt;
   car.phi = clamp(car.phi, -3.3, 3.3);
@@ -1037,13 +1053,13 @@ function update(dt) {
        Rechts (+) rijden de voertuigen met je mee, links (-) komen ze tegemoet.
    --------------------------------------------------------------- */
 var VT = [
-  { shape: 0, len: 4.2, w: 1.8, vmin: 11, vmax: 21, acc: 2.5, dec: 5.0, p: 0.20 },  // sedan
-  { shape: 2, len: 3.4, w: 1.7, vmin: 12, vmax: 22, acc: 3.0, dec: 5.0, p: 0.15 },  // stadsauto
-  { shape: 1, len: 4.0, w: 1.9, vmin: 15, vmax: 28, acc: 3.5, dec: 6.0, p: 0.12 },  // sportwagen
-  { shape: 3, len: 5.4, w: 1.9, vmin: 10, vmax: 18, acc: 1.8, dec: 4.0, p: 0.08 },  // limousine
-  { shape: 4, len: 2.1, w: 0.8, vmin: 16, vmax: 29, acc: 4.0, dec: 6.0, p: 0.25 },  // motor
-  { shape: 5, len: 8.4, w: 2.5, vmin: 8,  vmax: 13, acc: 1.0, dec: 3.0, p: 0.12 },  // vrachtwagen
-  { shape: 6, len: 9.5, w: 2.5, vmin: 9,  vmax: 14, acc: 1.1, dec: 3.0, p: 0.08 }   // bus
+  { shape: 0, len: 4.24, w: 1.84, vmin: 11, vmax: 21, acc: 2.5, dec: 5.0, p: 0.20 },  // sedan
+  { shape: 2, len: 3.5, w: 1.7, vmin: 12, vmax: 22, acc: 3.0, dec: 5.0, p: 0.15 },  // stadsauto
+  { shape: 1, len: 4.28, w: 1.96, vmin: 15, vmax: 28, acc: 3.5, dec: 6.0, p: 0.12 },  // sportwagen
+  { shape: 3, len: 5.5, w: 1.9, vmin: 10, vmax: 18, acc: 1.8, dec: 4.0, p: 0.08 },  // limousine
+  { shape: 4, len: 2.0, w: 0.8, vmin: 16, vmax: 29, acc: 4.0, dec: 6.0, p: 0.25 },  // motor
+  { shape: 5, len: 8.3, w: 2.3, vmin: 8,  vmax: 13, acc: 1.0, dec: 3.0, p: 0.12 },  // vrachtwagen
+  { shape: 6, len: 8.44, w: 2.5, vmin: 9,  vmax: 14, acc: 1.1, dec: 3.0, p: 0.08 }   // bus
 ];
 var CAR_COLS = [[0.20, 0.38, 0.85], [0.92, 0.92, 0.90], [0.95, 0.78, 0.15], [0.25, 0.60, 0.30], [0.55, 0.55, 0.60]];
 var RED_LIGHT = [1.0, 0.10, 0.08], WHITE_LIGHT = [1.0, 0.95, 0.80];
@@ -1109,17 +1125,17 @@ function vehMesh(kind, col, lights) {
     addFrustum(M, 0, 1.12, 0.18, 0.13, 0.13, 0.13, 0.13, 0.24, 0, { front: [0.95, 0.85, 0.35], back: [0.95, 0.85, 0.35], side: [0.95, 0.85, 0.35], top: [0.95, 0.85, 0.35] });  // helm
     addFrustum(M, 0, 0.62, -0.92, 0.08, 0.05, 0.08, 0.05, 0.14, 0, { front: WHITE_LIGHT, back: WHITE_LIGHT, side: WHITE_LIGHT, top: WHITE_LIGHT });  // koplamp
   } else if (kind === 5) {                                          // vrachtwagen
-    addFrustum(M, 0, 0.55, 1.40, 1.15, 2.90, 1.15, 2.90, 2.20, 0, { front: col, back: col, side: col, top: col });
-    addFrustum(M, 0, 0.55, -2.80, 1.10, 1.30, 1.10, 1.30, 1.60, 0, { front: col, back: col, side: col, top: col });
-    addFrustum(M, 0, 1.00, -2.92, 0.95, 0.20, 0.95, 0.20, 0.60, 0, { front: GLASS, back: GLASS, side: GLASS, top: GLASS });
+    addFrustum(M, 0, 0.55, 2.30, 1.10, 2.00, 1.10, 2.00, 1.60, 0, { front: col, back: col, side: col, top: col });
+    addFrustum(M, 0, 0.55, -2.40, 1.15, 1.60, 1.15, 1.60, 2.20, 0, { front: col, back: col, side: col, top: col });
+    addFrustum(M, 0, 1.00, -4.00, 0.95, 0.20, 0.95, 0.20, 0.60, 0, { front: GLASS, back: GLASS, side: GLASS, top: GLASS });
     for (i = -1; i <= 1; i += 2) {
       addFrustum(M, i * 0.98, 0.00, -2.6, 0.18, 0.45, 0.18, 0.45, 0.55, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
       addFrustum(M, i * 0.98, 0.00, 2.6, 0.18, 0.45, 0.18, 0.45, 0.55, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
     }
     for (i = -1; i <= 1; i += 2) {                                  // koplampen en grille
-      addFrustum(M, i * 0.75, 0.9, -2.93, 0.2, 0.03, 0.2, 0.03, 0.2, 0, { front: WHITE_LIGHT, back: WHITE_LIGHT, side: WHITE_LIGHT, top: WHITE_LIGHT });
+      addFrustum(M, i * 0.75, 0.9, -4.03, 0.2, 0.03, 0.2, 0.03, 0.2, 0, { front: WHITE_LIGHT, back: WHITE_LIGHT, side: WHITE_LIGHT, top: WHITE_LIGHT });
     }
-    addFrustum(M, 0, 0.55, -2.94, 0.6, 0.03, 0.6, 0.03, 0.22, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
+    addFrustum(M, 0, 0.55, -4.05, 0.6, 0.03, 0.6, 0.03, 0.22, 0, { front: DARK, back: DARK, side: DARK, top: DARK });
   } else {                                                          // bus
     addFrustum(M, 0, 0.50, 0, 1.25, 4.20, 1.25, 4.20, 2.30, 0, { front: col, back: col, side: col, top: col });
     addFrustum(M, 0, 1.45, 0, 1.27, 3.20, 1.27, 3.20, 0.50, 0, { front: GLASS, back: GLASS, side: GLASS, top: GLASS });
@@ -1156,7 +1172,8 @@ function spawnVeh() {
   var t = VT[k], dir = Math.random() < 0.5 ? 1 : -1;
   // verkeer in jouw richting komt soms van achteren en haalt je in
   var s = (dir > 0 && Math.random() < 0.5) ? car.s - 80 - Math.random() * 120 : car.s + 140 + Math.random() * 260;
-  var d = dir > 0 ? 2.1 : -2.1;
+  var lane2 = Math.random() < 0.5 && roadHW(s) > 4.6;
+  var d = (dir > 0 ? 2.1 : -2.1) * (lane2 ? 3 : 1);
   for (var i = 0; i < traffic.length; i++) {
     if (traffic[i].dir === dir && traffic[i].d === d && Math.abs(traffic[i].s - s) < 30) return;
   }
@@ -1190,6 +1207,7 @@ function updateTraffic(dt) {
   if (traffic.length < tcfg.max && Math.random() < dt * tcfg.rate) spawnVeh();
   for (i = 0; i < traffic.length; i++) {
     v = traffic[i];
+    if (Math.abs(v.d) > 4.6 && roadHW(v.s) < 4.6) v.d += (Math.sign(v.d) * 2.1 - v.d) * Math.min(1, dt * 0.3);
     if (Math.random() < dt * 0.05) v.vt = v.t.vmin + Math.random() * (v.t.vmax - v.t.vmin);
     want = v.vt; bestGap = 1e9; leadV = 0;
     // voorligger in dezelfde richting en rijstrook (ook jouw auto telt mee)
@@ -1205,8 +1223,10 @@ function updateTraffic(dt) {
     if (bestGap < 3) want = 0;
     want = Math.min(want, barrierLimit(v));
     a = clamp((want - v.v) * 0.8, -v.t.dec, v.t.acc);
+    var ps = v.s;
     v.v = Math.max(0, v.v + a * dt);
     v.s += v.dir * v.v * dt;
+    if (Math.abs(v.s - car.s) < v.t.len / 2 + 2.1 && Math.abs(v.d - car.d) < v.t.w / 2 + 0.9) { v.s = ps; v.v = 0; }   // verkeer rijdt niet door jouw auto heen
   }
 }
 // botsing met bomen, rotsen en verkeer op positie (s, d)
@@ -1214,6 +1234,7 @@ function crashedAt(s, d) {
   var k, i, o, ds, dd, ob;
   if (trainHitAt(s, d)) return true;
   if (stationHitAt(s, d)) return true;
+  if (villageHitAt(s, d)) return true;
   for (k in chunks) {
     ob = chunks[k].obs;
     for (i = 0; i < ob.length; i++) {
@@ -1262,6 +1283,9 @@ function render() {
     ex = car.x - Math.sin(camYaw) * back; ez = car.z + Math.cos(camYaw) * back;
     ey = Math.max(car.y + 3.0, yRoad(Math.max(car.s - back, 0)) + 1.8);
     tx = car.x + Math.sin(camYaw) * 7; tz = car.z - Math.cos(camYaw) * 7; ty = car.y + 1.3;
+  } else if (camMode === 2) {
+    ex = car.x + Math.cos(car.psi) * 9; ez = car.z + Math.sin(car.psi) * 9; ey = car.y + 1.6;
+    tx = car.x; tz = car.z; ty = car.y + 0.9;
   } else {
     camYaw = car.psi;
     var cp = Math.cos(car.pitch), sp2 = Math.sin(car.pitch);
@@ -1373,10 +1397,11 @@ function render() {
 
   drawTraffic(u);
   drawStations(u);
+  drawVillages(u);
   drawCrossings(u);
 
   // auto
-  if (camMode === 0) {
+  if (camMode !== 1) {
     var bob = Math.sin(t * 17) * 0.012 * clamp(car.v / 30, 0, 1) + (offRoad ? (Math.random() - 0.5) * 0.04 * clamp(car.v / 20, 0, 1) : 0);
     var carBase = m4mul(m4T(car.x, car.y + bob, car.z), m4RY(-car.psi));
     var carM = m4mul(carBase, m4mul(m4RX(car.pitch), m4RZ(car.roll)));
@@ -1428,11 +1453,13 @@ function updateHud(dt) {
   speedEl.innerHTML = Math.round(Math.abs(car.v) * 3.6) + '<small>km/h' + (car.v < -0.3 ? ' R' : '') + '</small>';
   subEl.textContent = (car.s / 1000).toFixed(1) + ' km  ·  ' + biomeName(car.s) + '  ·  ' + PHASES[Math.round(tod * 4) % 4] +
     '  ·  cruise ' + (cruise ? 'aan' : 'uit') + '  ·  stuurhulp ' + (assist ? 'aan' : 'uit') +
-    '  ·  ' + (car.fuel <= 0 ? 'LEEG, rijd naar een tankstation' : 'benzine ' + car.fuel.toFixed(0) + ' L');
-  var ff = document.getElementById('ffill');
-  if (ff) {
-    ff.style.width = (clamp(car.fuel / FUEL_CAP, 0, 1) * 100).toFixed(0) + '%';
-    ff.style.background = car.fuel < 6 ? '#ff6b5b' : '#8be28b';
+    (ev.flat ? '  ·  LEKKE BAND' : '') + '  ·  ' + (car.fuel <= 0 ? 'LEEG, rijd naar een tankstation' : 'benzine ' + car.fuel.toFixed(0) + ' L');
+  var nd = document.getElementById('needle'), gf = document.getElementById('gfill');
+  if (nd && gf) {
+    var fr = clamp(car.fuel / FUEL_CAP, 0, 1);
+    nd.setAttribute('transform', 'rotate(' + (-90 + fr * 180).toFixed(1) + ' 45 50)');
+    gf.setAttribute('stroke-dasharray', (fr * 100).toFixed(1) + ' 100');
+    gf.setAttribute('stroke', car.fuel < 6 ? '#ff6b5b' : '#8be28b');
   }
 }
 helpEl.innerHTML = ('ontouchstart' in window)
@@ -1451,7 +1478,9 @@ helpEl.innerHTML = ('ontouchstart' in window)
     '<b>N</b> nieuwe weg<br>' +
     '<b>M</b> geluid aan/uit<br>' +
     '<b>Esc</b> menu: auto en instellingen<br>' +
-    '<b>H</b> legenda verbergen';
+    '<b>H</b> toeter<br>' +
+    '<b>B</b> sidecam<br>' +
+    '<b>I</b> legenda verbergen';
 
 resize();
 placeCar();
@@ -1464,7 +1493,9 @@ camYaw = car.psi;
 /* ---------------------------------------------------------------
    5f. Startmenu: autokeuze en instellingen
    --------------------------------------------------------------- */
-var SET = { day: 1, style: 1, traffic: 2, car: 0 };
+var SET = { day: 1, style: 1, traffic: 2, car: 0, vak: 0 };
+var VAK_OPT = ['Alle vakken', 'Verkeer', 'Aardrijkskunde', 'Rekenen', 'Natuur'];
+var FEEDBACK_URL = '';   // link naar de vragenlijst voor feedback (vul in als die er is)
 var DAY_OPT = [{ n: 'Traag', sec: 900 }, { n: 'Normaal', sec: 260 }, { n: 'Snel', sec: 60 }, { n: 'Vast', sec: 0 }];
 var STYLE_OPT = [
   { n: 'Ontspannen', acc: 0.8, top: 0.8, assist: true },
@@ -1477,7 +1508,7 @@ var TRAF_OPT = [
 ];
 var CARS = [
   { n: 'Sedan', kind: 0, col: [0.78, 0.14, 0.17], acc: 1.0, top: 1.0, d: 'Gebalanceerd' },
-  { n: 'Sportwagen', kind: 1, col: [0.15, 0.35, 0.85], acc: 1.25, top: 1.12, d: 'Laag, snel optrekken' },
+  { n: 'Sportwagen', kind: 1, col: [0.15, 0.35, 0.85], acc: 1.25, top: 1.12, brk: 1.7, d: 'Laag, snel optrekken' },
   { n: 'Stadsauto', kind: 2, col: [0.95, 0.80, 0.15], acc: 0.85, top: 0.9, d: 'Kort en zuinig' },
   { n: 'Limousine', kind: 3, col: [0.92, 0.92, 0.90], acc: 1.0, top: 1.05, d: 'Lang en rustig' }
 ];
@@ -1487,25 +1518,60 @@ var CARS = [
 var FUEL_CAP = 40, STATION_STEP = 1700;
 var quizOpen = false, quizNow = null, quizBlock = false;
 var QUIZ = [
-  { q: 'Wat betekent een rood verkeerslicht?', a: ['Doorrijden mag altijd', 'Stoppen', 'Sneller rijden'], c: 1, u: 'Bij rood moet je stoppen voor de stopstreep.' },
-  { q: 'Wat moet je doen bij een overweg met dichte slagbomen?', a: ['Erdoorheen rijden als er geen trein te zien is', 'Stoppen voor de slagbomen', 'Claxonneren en doorrijden'], c: 1, u: 'Dichte slagbomen betekent stoppen. Een trein komt vaak sneller dan je denkt.' },
-  { q: 'Wat is de hoofdstad van Frankrijk?', a: ['Lyon', 'Parijs', 'Marseille'], c: 1, u: 'Parijs is de hoofdstad van Frankrijk.' },
-  { q: 'Wat is de maximumsnelheid binnen de bebouwde kom in Nederland?', a: ['30 km per uur', '50 km per uur', '70 km per uur'], c: 1, u: 'In de bebouwde kom geldt meestal 50 km per uur.' },
-  { q: 'Welke vorm heeft een stopbord?', a: ['Driehoek', 'Cirkel', 'Achthoek'], c: 2, u: 'Het stopbord is rood-wit en achthoekig.' },
-  { q: 'Waarom houd je afstand tot de auto voor je?', a: ['Omdat de remweg langer is dan je denkt', 'Omdat het mooier staat', 'Om benzine te sparen'], c: 0, u: 'Bij een hogere snelheid heb je een veel langere remweg nodig.' },
-  { q: 'Wat is de grootste oceaan ter wereld?', a: ['De Atlantische Oceaan', 'De Indische Oceaan', 'De Stille Oceaan'], c: 2, u: 'De Stille Oceaan is de grootste oceaan.' },
-  { q: 'Hoeveel planeten heeft ons zonnestelsel?', a: ['Acht', 'Negen', 'Tien'], c: 0, u: 'Sinds 2006 telt het zonnestelsel acht planeten. Pluto is geen planeet meer.' },
-  { q: 'Welk gas hebben mensen nodig om te leven?', a: ['Stikstof', 'Zuurstof', 'Koolstofdioxide'], c: 1, u: 'We ademen zuurstof in om onze cellen van energie te voorzien.' },
-  { q: 'Wat is de chemische formule van water?', a: ['CO2', 'H2O', 'O3'], c: 1, u: 'Water bestaat uit twee waterstofatomen en een zuurstofatoom.' },
-  { q: 'In welk jaar zette de mens voor het eerst voet op de maan?', a: ['1959', '1969', '1979'], c: 1, u: 'Neil Armstrong zette in 1969 de eerste voetstap op de maan.' },
-  { q: 'Wat is de hoofdstad van Duitsland?', a: ['Berlijn', 'München', 'Hamburg'], c: 0, u: 'Berlijn is de hoofdstad van Duitsland.' },
-  { q: 'Wat is 12 keer 8?', a: ['86', '96', '108'], c: 1, u: '12 keer 8 is 96.' },
-  { q: 'Waarvoor dienen de remlichten van een auto?', a: ['Om de weg te verlichten', 'Om anderen te laten zien dat je remt', 'Om de auto zwaarder te maken'], c: 1, u: 'Remlichten waarschuwen het verkeer achter je.' },
-  { q: 'Ongeveer hoe snel reist licht?', a: ['300 km per seconde', '300.000 km per seconde', '300 km per uur'], c: 1, u: 'Licht reist ongeveer 300.000 kilometer per seconde.' },
-  { q: 'Wat is de grootste planeet van ons zonnestelsel?', a: ['Mars', 'Saturnus', 'Jupiter'], c: 2, u: 'Jupiter is de grootste planeet van het zonnestelsel.' },
-  { q: 'Waar wordt benzine van gemaakt?', a: ['Van aardolie', 'Van suiker', 'Van zand'], c: 0, u: 'Benzine wordt gemaakt van ruwe aardolie.' },
-  { q: 'Wat is het scheikundige symbool van goud?', a: ['Go', 'Au', 'Gd'], c: 1, u: 'Au komt van het Latijnse woord aurum.' },
-  { q: 'Welk dier is het grootste landdier?', a: ['De giraffe', 'De Afrikaanse olifant', 'De neushoorn'], c: 1, u: 'De Afrikaanse olifant is het grootste landdier.' }
+  // Verkeer
+  { v: 'Verkeer', q: 'Wat betekent een rood verkeerslicht?', a: ['Doorrijden mag altijd', 'Stoppen', 'Sneller rijden'], c: 1, u: 'Bij rood moet je stoppen voor de stopstreep.' },
+  { v: 'Verkeer', q: 'Wat moet je doen bij een overweg met dichte slagbomen?', a: ['Erdoorheen rijden als er geen trein te zien is', 'Stoppen voor de slagbomen', 'Claxonneren en doorrijden'], c: 1, u: 'Dichte slagbomen betekent stoppen. Een trein komt vaak sneller dan je denkt.' },
+  { v: 'Verkeer', q: 'Welke vorm heeft een stopbord?', a: ['Driehoek', 'Cirkel', 'Achthoek'], c: 2, u: 'Het stopbord is rood-wit en achthoekig.' },
+  { v: 'Verkeer', q: 'Wat is de maximumsnelheid binnen de bebouwde kom in Nederland?', a: ['30 km per uur', '50 km per uur', '70 km per uur'], c: 1, u: 'In de bebouwde kom geldt meestal 50 km per uur.' },
+  { v: 'Verkeer', q: 'Waarom houd je afstand tot de auto voor je?', a: ['Omdat de remweg langer is dan je denkt', 'Omdat het mooier staat', 'Om benzine te sparen'], c: 0, u: 'Bij een hogere snelheid heb je een veel langere remweg nodig.' },
+  { v: 'Verkeer', q: 'Waarvoor dienen de remlichten van een auto?', a: ['Om de weg te verlichten', 'Om anderen te laten zien dat je remt', 'Om de auto zwaarder te maken'], c: 1, u: 'Remlichten waarschuwen het verkeer achter je.' },
+  { v: 'Verkeer', q: 'Wat betekent een omgekeerde driehoek met rode rand?', a: ['Voorrang verlenen', 'Voorrang hebben', 'Verplicht stoppen'], c: 0, u: 'Bij dit bord moet je voorrang verlenen aan het verkeer op de doorgaande weg.' },
+  { v: 'Verkeer', q: 'Wat betekent een blauw rond bord met een witte pijl?', a: ['Verplichte rijrichting', 'Eenrichtingsverkeer', 'Verboden voor vrachtwagens'], c: 0, u: 'Je moet dan in de richting van de pijl rijden.' },
+  { v: 'Verkeer', q: 'Hoeveel promille alcohol mag een bestuurder van 21 jaar of ouder hebben?', a: ['0,5 promille', '0,2 promille', '1 promille'], c: 0, u: 'Voor de meeste bestuurders van 21 jaar of ouder geldt een limiet van 0,5 promille.' },
+  { v: 'Verkeer', q: 'Wanneer moet je het licht van je auto aandoen?', a: ['Alleen in het donker', 'Ook bij mist en regen', 'Nooit'], c: 1, u: 'Bij slecht zicht, zoals mist en regen, moet je het licht aandoen.' },
+  { v: 'Verkeer', q: 'Wat betekent een knipperend geel licht bij een kruispunt?', a: ['Oversteken is verboden', 'Let op, rijd voorzichtig', 'Stoppen is verplicht'], c: 1, u: 'Een knipperend geel licht betekent: let op en rijd voorzichtig.' },
+  // Aardrijkskunde
+  { v: 'Aardrijkskunde', q: 'Wat is de hoofdstad van Frankrijk?', a: ['Lyon', 'Parijs', 'Marseille'], c: 1, u: 'Parijs is de hoofdstad van Frankrijk.' },
+  { v: 'Aardrijkskunde', q: 'Wat is de hoofdstad van Duitsland?', a: ['Berlijn', 'München', 'Hamburg'], c: 0, u: 'Berlijn is de hoofdstad van Duitsland.' },
+  { v: 'Aardrijkskunde', q: 'Wat is de hoofdstad van Nederland?', a: ['Den Haag', 'Amsterdam', 'Rotterdam'], c: 1, u: 'Amsterdam is de hoofdstad. Den Haag is de zetel van de regering.' },
+  { v: 'Aardrijkskunde', q: 'Wat is het hoogste punt van Nederland?', a: ['De Vaalserberg', 'De Kalkberg', 'De Mont Ventoux'], c: 0, u: 'De Vaalserberg, in Limburg, is het hoogste punt van Nederland.' },
+  { v: 'Aardrijkskunde', q: 'Wat is de grootste oceaan ter wereld?', a: ['De Atlantische Oceaan', 'De Indische Oceaan', 'De Stille Oceaan'], c: 2, u: 'De Stille Oceaan is de grootste oceaan.' },
+  { v: 'Aardrijkskunde', q: 'Wat is de langste rivier van Europa?', a: ['De Rijn', 'De Donau', 'De Wolga'], c: 2, u: 'De Wolga in Rusland is de langste rivier van Europa.' },
+  { v: 'Aardrijkskunde', q: 'Wat is de hoofdstad van Spanje?', a: ['Barcelona', 'Madrid', 'Sevilla'], c: 1, u: 'Madrid is de hoofdstad van Spanje.' },
+  { v: 'Aardrijkskunde', q: 'Welke rivier stroomt door Parijs?', a: ['De Loire', 'De Seine', 'De Rhône'], c: 1, u: 'De Seine stroomt door Parijs.' },
+  { v: 'Aardrijkskunde', q: 'Welk gebergte ligt tussen Frankrijk en Italië?', a: ['De Pyreneeën', 'De Alpen', 'De Karpaten'], c: 1, u: 'De Alpen liggen onder andere tussen Frankrijk en Italië.' },
+  { v: 'Aardrijkskunde', q: 'Welke zee ligt tussen Europa en Afrika?', a: ['De Noordzee', 'De Middellandse Zee', 'De Rode Zee'], c: 1, u: 'De Middellandse Zee ligt tussen Europa en Afrika.' },
+  { v: 'Aardrijkskunde', q: 'Wat is de hoofdstad van België?', a: ['Antwerpen', 'Brussel', 'Gent'], c: 1, u: 'Brussel is de hoofdstad van België.' },
+  // Rekenen
+  { v: 'Rekenen', q: 'Wat is 12 keer 8?', a: ['86', '96', '108'], c: 1, u: '12 keer 8 is 96.' },
+  { v: 'Rekenen', q: 'Wat is 25% van 80?', a: ['15', '20', '25'], c: 1, u: '25% is een kwart, en een kwart van 80 is 20.' },
+  { v: 'Rekenen', q: 'Wat is 7 keer 6 plus 4?', a: ['42', '46', '50'], c: 1, u: 'Eerst 7 keer 6 is 42, daarna plus 4 is 46.' },
+  { v: 'Rekenen', q: 'Een tank van 40 liter is halfvol. Hoeveel liter zit er in?', a: ['10 liter', '20 liter', '30 liter'], c: 1, u: 'De helft van 40 is 20.' },
+  { v: 'Rekenen', q: 'Hoeveel meter per seconde is 90 km per uur?', a: ['15 m/s', '25 m/s', '90 m/s'], c: 1, u: '90 km is 90.000 m, en één uur is 3600 seconden. Dat is 25 m/s.' },
+  { v: 'Rekenen', q: 'Wat is driekwart van 120?', a: ['80', '90', '100'], c: 1, u: 'Driekwart van 120 is 90.' },
+  { v: 'Rekenen', q: 'Hoeveel kilometer rijd je in 30 minuten met 60 km per uur?', a: ['20 km', '30 km', '60 km'], c: 1, u: 'In een half uur rijd je de helft van 60 km, dus 30 km.' },
+  { v: 'Rekenen', q: 'Wat is de wortel uit 144?', a: ['10', '12', '14'], c: 1, u: '12 keer 12 is 144.' },
+  { v: 'Rekenen', q: 'Wat is 1,5 plus 2,75?', a: ['3,25', '4,25', '4,5'], c: 1, u: '1,5 plus 2,75 is 4,25.' },
+  { v: 'Rekenen', q: 'Een auto verbruikt 6 liter per 100 km. Hoeveel benzine heb je nodig voor 100 km?', a: ['0,6 liter', '6 liter', '60 liter'], c: 1, u: 'Bij 6 liter per 100 km heb je voor 100 km dus 6 liter nodig.' },
+  { v: 'Rekenen', q: 'Hoeveel seconden zijn er in 5 minuten?', a: ['250', '300', '500'], c: 1, u: '5 keer 60 is 300 seconden.' },
+  // Natuur
+  { v: 'Natuur', q: 'Welk gas hebben mensen nodig om te leven?', a: ['Stikstof', 'Zuurstof', 'Koolstofdioxide'], c: 1, u: 'We ademen zuurstof in om onze cellen van energie te voorzien.' },
+  { v: 'Natuur', q: 'Wat is de chemische formule van water?', a: ['CO2', 'H2O', 'O3'], c: 1, u: 'Water bestaat uit twee waterstofatomen en een zuurstofatoom.' },
+  { v: 'Natuur', q: 'Wat is het scheikundige symbool van goud?', a: ['Go', 'Au', 'Gd'], c: 1, u: 'Au komt van het Latijnse woord aurum.' },
+  { v: 'Natuur', q: 'Hoeveel planeten heeft ons zonnestelsel?', a: ['Acht', 'Negen', 'Tien'], c: 0, u: 'Sinds 2006 telt het zonnestelsel acht planeten. Pluto is geen planeet meer.' },
+  { v: 'Natuur', q: 'Wat is de grootste planeet van ons zonnestelsel?', a: ['Mars', 'Saturnus', 'Jupiter'], c: 2, u: 'Jupiter is de grootste planeet van het zonnestelsel.' },
+  { v: 'Natuur', q: 'Ongeveer hoe snel reist licht?', a: ['300 km per seconde', '300.000 km per seconde', '300 km per uur'], c: 1, u: 'Licht reist ongeveer 300.000 kilometer per seconde.' },
+  { v: 'Natuur', q: 'Welk dier is het grootste landdier?', a: ['De giraffe', 'De Afrikaanse olifant', 'De neushoorn'], c: 1, u: 'De Afrikaanse olifant is het grootste landdier.' },
+  { v: 'Natuur', q: 'Waar wordt benzine van gemaakt?', a: ['Van aardolie', 'Van suiker', 'Van zand'], c: 0, u: 'Benzine wordt gemaakt van ruwe aardolie.' },
+  { v: 'Natuur', q: 'In welk jaar zette de mens voor het eerst voet op de maan?', a: ['1959', '1969', '1979'], c: 1, u: 'Neil Armstrong zette in 1969 de eerste voetstap op de maan.' },
+  { v: 'Natuur', q: 'Welk dier is het snelste landdier?', a: ['De leeuw', 'De gepard', 'Het paard'], c: 1, u: 'De gepard is het snelste landdier.' },
+  { v: 'Natuur', q: 'Hoeveel poten heeft een spin?', a: ['6', '8', '10'], c: 1, u: 'Een spin heeft acht poten. Insecten hebben er zes.' },
+  { v: 'Natuur', q: 'Welk orgaan pompt het bloed rond?', a: ['De lever', 'Het hart', 'De longen'], c: 1, u: 'Het hart pompt het bloed door het lichaam.' },
+  { v: 'Natuur', q: 'Wat is het middelpunt van ons zonnestelsel?', a: ['De maan', 'De zon', 'Jupiter'], c: 1, u: 'De zon staat in het midden van ons zonnestelsel.' },
+  { v: 'Natuur', q: 'Welk gas zit het meest in de lucht?', a: ['Zuurstof', 'Stikstof', 'Koolstofdioxide'], c: 1, u: 'Lucht bestaat voor ongeveer 78% uit stikstof.' },
+  { v: 'Natuur', q: 'Hoeveel botten heeft een volwassen mens ongeveer?', a: ['106', '206', '306'], c: 1, u: 'Een volwassen mens heeft ongeveer 206 botten.' },
+  { v: 'Natuur', q: 'Wat hebben planten nodig voor fotosynthese?', a: ['Duisternis', 'Zonlicht', 'Zout water'], c: 1, u: 'Planten gebruiken zonlicht om suikers te maken.' },
+  { v: 'Natuur', q: 'Welke kleur krijg je als je rood en geel mengt?', a: ['Groen', 'Oranje', 'Paars'], c: 1, u: 'Rood en geel maken samen oranje.' }
 ];
 var boxMeshes = {}, stationCache = {};
 // eenvoudige kubus (één kleur) die je met een matrix kunt uitrekken
@@ -1578,6 +1644,7 @@ function stationFlat(s, lat, hw) {
 }
 // ligt (s,d) op het terrein of op de afslag van een tankstation?
 function onAccess(s, d) {
+  if (sideAt(s, d)) return true;
   var k = Math.round((s - 900) / STATION_STEP), kk, sg, hw, ds, t, dc;
   for (kk = k - 1; kk <= k + 1; kk++) {
     sg = stationS(kk); hw = roadHW(sg); ds = s - sg;
@@ -1611,6 +1678,131 @@ function accessMesh(k) {
     for (i = 0; i < 30; i++) { var b0 = base + i * 2; I.push(b0, b0 + 1, b0 + 2, b0 + 1, b0 + 3, b0 + 2); }
   }
   return makeMesh({ pos: P, nor: N, col: C, idx: I });
+}
+// dorpjes langs de weg (rechts) met een zijweg er naast; elk dorp staat tussen twee tankstations
+function villageS(k) { return stationS(k) + 1000; }
+function villageOn(k) {
+  var sv = villageS(k), j;
+  for (j = k - 1; j <= k + 2; j++) if (Math.abs(stationS(j) - sv) < 250 || Math.abs(crossingS(j) - sv) < 350) return false;
+  return true;
+}
+function sideS(k) { return villageS(k) - 70; }
+var villageCache = {}, sideCache = {};
+function sideAt(s, d) {
+  var k = Math.round((s - 1900) / 1700), kk, sr, hw;
+  for (kk = k - 1; kk <= k + 1; kk++) {
+    if (!villageOn(kk)) continue;
+    sr = sideS(kk); hw = roadHW(sr);
+    if (Math.abs(s - sr) < 3.5 && d > hw - 0.5 && d < hw + 40) return true;
+  }
+  return false;
+}
+function sideFlat(s, lat, hw) {
+  if (lat <= hw) return 0;
+  var k = Math.round((s - 1900) / 1700), kk, sr, ds, along, across, w = 0;
+  for (kk = k - 1; kk <= k + 1; kk++) {
+    if (!villageOn(kk)) continue;
+    sr = sideS(kk); ds = Math.abs(s - sr);
+    if (ds > 10) continue;
+    along = 1 - smooth((ds - 3.5) / 4);
+    across = 1 - smooth((lat - roadHW(sr) - 36) / 6);
+    w = Math.max(w, along * across * smooth((lat - hw) / 1.5));
+  }
+  return w;
+}
+function villageBlock(s, lat) {
+  var k = Math.round((s - 1900) / 1700), kk, sv;
+  for (kk = k - 1; kk <= k + 1; kk++) {
+    if (!villageOn(kk)) continue;
+    sv = villageS(kk);
+    if (Math.abs(s - sv) < 55 && lat < roadHW(sv) + 30) return true;
+    if (Math.abs(s - sideS(kk)) < 8 && lat < roadHW(sv) + 46) return true;
+  }
+  return false;
+}
+function villageHouses(k) {
+  var sv = villageS(k), hw = roadHW(sv), out = [], offs = [-22, -10, 2, 14, 26], cols = [[0.88, 0.84, 0.74], [0.72, 0.36, 0.26], [0.92, 0.86, 0.60], [0.80, 0.78, 0.70], [0.70, 0.45, 0.30]], i;
+  for (i = 0; i < offs.length; i++) out.push({ s: sv + offs[i], d: hw + 9 + (i % 2) * 1.5, col: cols[(((i + k) % cols.length) + cols.length) % cols.length] });
+  return out;
+}
+function villageHitAt(s, d) {
+  var k = Math.round((s - 1900) / 1700), kk, hs, i, b;
+  for (kk = k - 1; kk <= k + 1; kk++) {
+    if (!villageOn(kk)) continue;
+    hs = villageHouses(kk);
+    for (i = 0; i < hs.length; i++) {
+      b = hs[i];
+      if (Math.abs(s - b.s) < 3.5 + 2.1 && Math.abs(d - b.d) < 3 + 0.9) return true;
+    }
+  }
+  return false;
+}
+function buildVillage(k) {
+  var P = [], hs = villageHouses(k), i, b, roof = [0.42, 0.20, 0.16], sv = villageS(k), hw = roadHW(sv);
+  for (i = 0; i < hs.length; i++) {
+    b = hs[i];
+    P.push(blockPart(b.s, b.d, 0, 7, 6, 3.6, b.col));                              // muren
+    P.push(blockPart(b.s, b.d, 3.6, 7.6, 6.6, 1.5, roof));                         // dak
+    P.push(blockPart(b.s - 2, b.d - 3.05, 1.0, 1.4, 0.1, 1.3, [0.45, 0.65, 0.80])); // ramen
+    P.push(blockPart(b.s + 2, b.d - 3.05, 1.0, 1.4, 0.1, 1.3, [0.45, 0.65, 0.80]));
+    P.push(blockPart(b.s, b.d - 3.05, 0, 1.0, 0.1, 2.2, [0.35, 0.22, 0.14]));      // deur
+  }
+  P.push(blockPart(sv - 36, hw + 2.5, 0, 0.3, 0.3, 2.6, [0.85, 0.85, 0.85]));      // bushalte
+  P.push(blockPart(sv - 36, hw + 2.5, 2.4, 1.0, 0.25, 0.6, [0.15, 0.4, 0.8]));
+  return P;
+}
+function sideRoadMesh(k) {
+  var sr = sideS(k), P = [], N = [], C = [], I = [], j, p1, p2, b0, NJ = 8, ww = 3.5, col = [0.30, 0.30, 0.32];
+  var hw = roadHW(sr), dA = hw - 0.5, dB = hw + 40;
+  for (j = 0; j <= NJ; j++) {
+    var d = dA + (dB - dA) * j / NJ;
+    p1 = worldAt(sr - ww, d, 0); p2 = worldAt(sr + ww, d, 0);
+    P.push(p1[0], p1[1] + 0.01, p1[2], p2[0], p2[1] + 0.01, p2[2]);
+    N.push(0, 1, 0, 0, 1, 0);
+    C.push(col[0], col[1], col[2], col[0], col[1], col[2]);
+  }
+  for (j = 0; j < NJ; j++) { b0 = j * 2; I.push(b0, b0 + 1, b0 + 2, b0 + 1, b0 + 3, b0 + 2); }
+  return makeMesh({ pos: P, nor: N, col: C, idx: I });
+}
+function drawVillages(u) {
+  var k0 = Math.floor((car.s - 1900) / 1700) - 1, k, P, i;
+  for (k = k0; k <= k0 + 3; k++) {
+    if (!villageOn(k) || Math.abs(villageS(k) - car.s) > 450) continue;
+    if (!villageCache[k]) villageCache[k] = buildVillage(k);
+    P = villageCache[k];
+    for (i = 0; i < P.length; i++) drawPart(u, P[i]);
+    if (!sideCache[k]) sideCache[k] = sideRoadMesh(k);
+    gl.uniformMatrix4fv(u.uModel, false, IDENT);
+    gl.uniform1f(u.uUseTex, 0);
+    drawMesh(sideCache[k]);
+    gl.uniform1f(u.uUseTex, 1);
+  }
+}
+// knop voor de zijcamera (rechtsonder)
+(function () {
+  var b = document.createElement('button');
+  b.textContent = 'Sidecam';
+  b.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:20;font:14px system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.5);border:1px solid rgba(255,255,255,.4);border-radius:8px;padding:8px 12px;cursor:pointer';
+  b.addEventListener('click', function (e) { e.stopPropagation(); camMode = camMode === 2 ? 0 : 2; b.blur(); });
+  b.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+  b.addEventListener('touchstart', function (e) { e.stopPropagation(); }, { passive: true });
+  document.body.appendChild(b);
+})();
+// vragenlijst als popup
+function showFeedback() {
+  var f = document.getElementById('feedback');
+  if (!f) {
+    f = document.createElement('div');
+    f.id = 'feedback';
+    f.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.6);z-index:60';
+    document.body.appendChild(f);
+  }
+  f.innerHTML = '<div style="background:#1b2230;color:#fff;padding:22px 26px;border-radius:12px;max-width:420px;margin:16px;font:15px/1.5 system-ui,sans-serif">' +
+    '<h2 style="margin:0 0 8px;font-size:20px">Vragenlijst voor feedback</h2>' +
+    '<p>Help mee om Rustige Weg 3D beter te maken. Het invullen duurt een paar minuten.</p>' +
+    (FEEDBACK_URL ? '<p><a href="' + FEEDBACK_URL + '" target="_blank" rel="noopener" style="color:#8be28b">Open de vragenlijst</a></p>' : '<p><i>De link naar de vragenlijst wordt hier nog ingevuld.</i></p>') +
+    '<button onclick="document.getElementById(\'feedback\').style.display=\'none\'" style="font:inherit;color:#fff;background:#2a3344;border:1px solid #3d4a60;border-radius:8px;padding:8px 14px;cursor:pointer">Sluiten</button></div>';
+  f.style.display = 'flex';
 }
 var accessCache = {};
 function drawStations(u) {
@@ -1677,11 +1869,11 @@ quizEl.id = 'quiz';
 quizEl.style.display = 'none';
 document.body.appendChild(quizEl);
 function quizRender(mode, extra) {
-  var h = '<div class="qp"><h2>Tankstation · benzine ' + car.fuel.toFixed(0) + ' van ' + FUEL_CAP + ' liter</h2>', i;
+  var h = '<div class="qp"><h2>' + (quizMode === 'repair' ? 'Lekke band · repareer hem' : 'Tankstation · benzine ' + car.fuel.toFixed(0) + ' van ' + FUEL_CAP + ' liter') + '</h2>', i;
   if (mode === 'vraag') {
     h += '<p class="vraag">' + quizNow.q + '</p>';
     for (i = 0; i < quizNow.a.length; i++) h += '<button data-q="' + i + '">' + quizNow.a[i] + '</button>';
-    h += '<button data-q="stop" class="stop">Stop met tanken</button>';
+    h += '<button data-q="stop" class="stop">' + (quizMode === 'repair' ? 'Later repareren' : 'Stop met tanken') + '</button>';
   } else if (mode === 'uitslag') {
     h += '<p class="' + (extra.ok ? 'ok' : 'no') + '">' + extra.tekst + '</p><p>' + quizNow.u + '</p>';
     h += '<button data-q="verder">Volgende vraag</button>';
@@ -1690,28 +1882,46 @@ function quizRender(mode, extra) {
   }
   quizEl.innerHTML = h + '</div>';
 }
-function quizNext() { quizNow = QUIZ[Math.floor(Math.random() * QUIZ.length)]; quizRender('vraag'); }
+var quizMode = 'fuel';
+var ev = { flat: false, timer: 60, side: 1, wait: 0 };
+function quizNext() {
+  var pool = SET.vak === 0 ? QUIZ : QUIZ.filter(function (q) { return q.v === VAK_OPT[SET.vak]; });
+  quizNow = pool[Math.floor(Math.random() * pool.length)];
+  quizRender('vraag');
+}
 function quizStart() {
+  quizMode = 'fuel';
   quizOpen = true;
   quizEl.style.display = 'flex';
   keys = {};
   touchL = touchR = mouseL = mouseR = false;
   quizNext();
 }
-function quizClose() { quizOpen = false; quizEl.style.display = 'none'; quizBlock = true; }
+function quizClose() { quizOpen = false; quizEl.style.display = 'none'; quizBlock = true; ev.wait = 10; }
+function quizStartRepair() {
+  quizMode = 'repair'; quizOpen = true; quizEl.style.display = 'flex';
+  keys = {}; touchL = touchR = mouseL = mouseR = false;
+  quizNext();
+}
 quizEl.addEventListener('click', function (e) {
   var el = e.target.closest ? e.target.closest('[data-q]') : null;
   if (!el) return;
   var a = el.getAttribute('data-q');
   if (a === 'stop' || a === 'klaar') { quizClose(); return; }
   if (a === 'verder') {
+    if (quizMode === 'repair') { if (!ev.flat) quizClose(); else quizNext(); return; }
     if (car.fuel >= FUEL_CAP) quizRender('vol', 'Je tank is vol. Veel plezier op de weg!');
     else quizNext();
     return;
   }
   if (parseInt(a, 10) === quizNow.c) {
-    car.fuel = Math.min(FUEL_CAP, car.fuel + 8);
-    quizRender('uitslag', { ok: true, tekst: 'Goed! Je krijgt 8 liter benzine.' });
+    if (quizMode === 'repair') {
+      ev.flat = false; ev.timer = 50 + Math.random() * 60;
+      quizRender('uitslag', { ok: true, tekst: 'Goed! De band is gerepareerd, je kunt weer rijden.' });
+    } else {
+      car.fuel = Math.min(FUEL_CAP, car.fuel + 8);
+      quizRender('uitslag', { ok: true, tekst: 'Goed! Je krijgt 8 liter benzine.' });
+    }
   } else {
     quizRender('uitslag', { ok: false, tekst: 'Helaas. Het juiste antwoord was: ' + quizNow.a[quizNow.c] + '.' });
   }
@@ -1872,6 +2082,16 @@ function wagonMesh(col, loco) {
   var bx = [2.6, L - 2.6];
   for (var b = 0; b < 2; b++) for (var z = 0.5; z <= 2.6; z += 2.0)                // draaistellen
     addFrustum(M, bx[b], 0.0, z, 0.5, 0.25, 0.5, 0.25, 0.3, 0, DK);
+  var acc = loco ? [0.95, 0.80, 0.15] : [0.95, 0.95, 0.92];
+  addFrustum(M, L / 2, 1.0, 0.0, L / 2 - 0.2, 0.04, L / 2 - 0.2, 0.04, 0.25, 0, { front: acc, back: acc, side: acc, top: acc });
+  addFrustum(M, L / 2, 1.0, 3.0, L / 2 - 0.2, 0.04, L / 2 - 0.2, 0.04, 0.25, 0, { front: acc, back: acc, side: acc, top: acc });
+  for (x = 4; x < L - 3; x += 6) {                                                 // deuren
+    addFrustum(M, x, 0.9, 0.0, 0.7, 0.05, 0.7, 0.05, 1.7, 0, DK);
+    addFrustum(M, x, 0.9, 3.0, 0.7, 0.05, 0.7, 0.05, 1.7, 0, DK);
+  }
+  for (x = 3; x < L - 2; x += 4)                                                   // dakventilatie
+    addFrustum(M, x, 3.30, 1.5, 0.5, 0.45, 0.5, 0.45, 0.25, 0, DK);
+  if (loco) addFrustum(M, L / 2, 3.30, 1.5, 0.05, 0.8, 0.05, 0.8, 0.9, 0, DK);     // stroomafnemer
   TRAIN_MESH[key] = makeMesh(M);
   return TRAIN_MESH[key];
 }
@@ -1929,6 +2149,7 @@ var playerTail = null, playerRev = null, playerHead = null;
 function selectCar(i) {
   SET.car = i;
   var c = CARS[i], hl = SHAPE_HL[c.kind];
+  car.brk = c.brk || 1;
   if (playerBody) { deleteMesh(playerBody); deleteMesh(playerTail); deleteMesh(playerRev); deleteMesh(playerHead); }
   playerBody = vehMesh(c.kind, c.col, false);
   playerTail = lightsMesh(hl, RED_LIGHT, LIGHT_Y[c.kind]);
@@ -1971,6 +2192,9 @@ function refreshMenu() {
   h += menuRow('Hoe snel de dag voorbijgaat', 'day', DAY_OPT[SET.day].n);
   h += menuRow('Rijstijl', 'style', STYLE_OPT[SET.style].n);
   h += menuRow('Verkeer', 'traf', TRAF_OPT[SET.traffic].n);
+  h += menuRow('Vak voor de vragen', 'vak', VAK_OPT[SET.vak]);
+  h += menuRow('Legenda', 'leg', helpVisible ? 'aan' : 'uit');
+  h += '<button data-act="feedback" style="margin-top:12px;font:inherit;color:#fff;background:#2a3344;border:1px solid #3d4a60;border-radius:8px;padding:8px 12px;cursor:pointer">Vragenlijst voor feedback</button>';
   h += '<button data-act="start" class="go">Start</button>';
   h += '<p class="tip">Met Esc open je dit menu weer. Met U draai je om.</p></div>';
   menuEl.innerHTML = h;
@@ -1988,6 +2212,9 @@ menuEl.addEventListener('click', function (e) {
   if (!el) return;
   var a = el.getAttribute('data-act');
   if (a === 'start') { startGame(); return; }
+  if (a === 'feedback') { showFeedback(); return; }
+  if (a === 'vak') { SET.vak = (SET.vak + 1) % VAK_OPT.length; refreshMenu(); return; }
+  if (a === 'leg') { helpVisible = !helpVisible; helpTimer = 0; refreshMenu(); return; }
   if (a.indexOf('car:') === 0) selectCar(parseInt(a.slice(4), 10));
   else if (a === 'day') SET.day = (SET.day + 1) % DAY_OPT.length;
   else if (a === 'style') SET.style = (SET.style + 1) % STYLE_OPT.length;
