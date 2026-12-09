@@ -23,7 +23,7 @@ kwaileit
 de potentiele klant is/zijn educatieve instanties 
 
 ## Hoofdissues
-- [D) Klantvraag en ontwerp] ([https://github.com/TEAM/REPO/issues/NUMMER-D] (https://github.com/Informatica-money/car-quest-v3-/issues/1)
+- [D) Klantvraag en ontwerp] ([https://github.com/TEAM/REPO/issues/NUMMER-D](https://github.com/Informatica-money/car-quest-v3-/issues/1)
 - [E) Bouw en eerste tests][(https://github.com/TEAM/REPO/issues/NUMMER-E)](https://github.com/Informatica-money/car-quest-v3-/issues/3) 
 - [I) Verbetering en hertests][(https://github.com/TEAM/REPO/issues/NUMMER-I)](https://github.com/Informatica-money/car-quest-v3-/issues/4) 
 - [M) Uitleg en samenwerking][(https://github.com/TEAM/REPO/issues/NUMMER-M)](https://github.com/Informatica-money/car-quest-v3-/issues/5) 
